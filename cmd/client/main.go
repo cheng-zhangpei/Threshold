@@ -144,7 +144,7 @@ func buildGRPCDialOpts(cfg *configs.ClientConfig, deviceUUID string) []grpc.Dial
 		caCertPath = "./data/ca/ca.crt"
 	}
 
-	tlsConfig, err := pki.ClientTLSConfig(caCertPath, clientCertPath, clientKeyPath)
+	tlsConfig, err := pki.ClientTLSConfig(clientCertPath, clientKeyPath, caCertPath)
 	if err != nil {
 		// strict 模式下 pki.ClientTLSConfig 已经返回 error
 		log.Fatalf("[FATAL] TLS initialization failed: %v", err)
