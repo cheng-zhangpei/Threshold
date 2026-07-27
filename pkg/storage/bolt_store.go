@@ -3,13 +3,13 @@ package storage
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"go.etcd.io/bbolt"
 )
 
 // BoltStore bbolt 实现的 Store
-// 使用 bbolt 的原生事务保证原子性，
-// 所有 bucket 作为独立的 key-value 命名空间。
 // ============================================================
 
 type BoltStore struct {
@@ -17,11 +17,20 @@ type BoltStore struct {
 }
 
 // NewBoltStore 创建或打开 bbolt 数据库
+// 如果路径不存在会自动创建目录和文件
 func NewBoltStore(path string) (*BoltStore, error) {
+	// 确保父目录存在
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return nil, fmt.Errorf("create dir %s: %w", dir, err)
+		}
+	}
+
 	db, err := bbolt.Open(path, 0600, nil)
 	if err != nil {
 		return nil, fmt.Errorf("open bolt db %s: %w", path, err)
 	}
+
 	// 初始化所有预定义 bucket
 	err = db.Update(func(tx *bbolt.Tx) error {
 		for _, name := range []string{
@@ -69,9 +78,7 @@ func (s *BoltStore) Close() error {
 }
 
 // ============================================================
-// boltTxWrapper 封装 bbolt 事务为 Tx 接口
-// closed: 事务已结束（提交或回滚），不能再操作
-// readOnly: 只读事务（View），不允许写操作
+// boltTxWrapper
 // ============================================================
 
 type boltTxWrapper struct {
@@ -102,7 +109,6 @@ func (w *boltTxWrapper) Get(bucket string, key []byte) ([]byte, error) {
 	if val == nil {
 		return nil, nil
 	}
-	// bbolt 返回的 value 在事务结束前有效，需要拷贝
 	ret := make([]byte, len(val))
 	copy(ret, val)
 	return ret, nil
@@ -182,7 +188,6 @@ func (w *boltTxWrapper) Commit() error {
 		return ErrTxCommitted
 	}
 	w.closed = true
-	// bbolt 的 Commit 由上层 Update/View 管理
 	return nil
 }
 

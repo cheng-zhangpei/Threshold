@@ -8,35 +8,36 @@ import (
 	"time"
 )
 
-// ============================================================
-// Generic Adapter（非 HTTP 协议，原样转发）
-// 不做 Payload 解析，不做字段过滤，不做 Header 注入
-// 安全靠设备认证（mTLS + 指纹）和网络隔离（子网 + 防火墙）
-// ============================================================
-
 type GenericAdapter struct {
 	router *upstream.Router
-	pool   *upstream.Pool
+	pools  *upstream.PoolManager
 }
 
-func NewGenericAdapter(router *upstream.Router, pool *upstream.Pool) *GenericAdapter {
-	return &GenericAdapter{router: router, pool: pool}
+func NewGenericAdapter(router *upstream.Router, pools *upstream.PoolManager) *GenericAdapter {
+	return &GenericAdapter{router: router, pools: pools}
 }
 
 func (a *GenericAdapter) Name() string { return "generic" }
 
-// Generic adapter 作为兜底，Detect 始终返回 true
 func (a *GenericAdapter) Detect(payload []byte) bool { return true }
 
-// Handle 原样转发
-// 流程：ResolveByTarget → pool.Get → write → read → return
+// Handle 非 HTTP 协议的原样转发
+//
+// 连接复用策略: 不复用。
+// 原因: 非 HTTP 协议（Redis RESP, MySQL, 自定义 RPC）的服务端在发送完整响应后
+// 可能关闭连接或进入新状态。在不解析应用层协议的前提下，
+// 无法安全判断「响应已完整且连接可复用」。
+// 每次请求新建连接是最安全的选择。
+//
+// 安全保证: 不做 Payload 解析、不做字段过滤、不做 Header 注入。
+// 非 HTTP 协议的安全靠设备认证（mTLS + 指纹）和网络隔离（子网 + 防火墙）保证。
 func (a *GenericAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 	app, err := a.router.ResolveByTarget(req.Target)
 	if err != nil {
 		return &ForwardResponse{Err: fmt.Errorf("resolve target: %w", err)}
 	}
 
-	conn, err := a.pool.Get(app.Backend)
+	conn, _, err := a.pools.Get(app.ID)
 	if err != nil {
 		return &ForwardResponse{Err: fmt.Errorf("pool get: %w", err)}
 	}
@@ -46,6 +47,7 @@ func (a *GenericAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 		return &ForwardResponse{Err: fmt.Errorf("write: %w", err)}
 	}
 
+	// half-close 写端
 	if tc, ok := conn.(*net.TCPConn); ok {
 		tc.CloseWrite()
 	}
@@ -57,7 +59,8 @@ func (a *GenericAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 		return &ForwardResponse{Err: fmt.Errorf("read: %w", err)}
 	}
 
-	a.pool.Put(app.Backend, conn)
+	// 不复用连接，直接关闭（见函数注释）
+	conn.Close()
 
 	return &ForwardResponse{Payload: resp}
 }

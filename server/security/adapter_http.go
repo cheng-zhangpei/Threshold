@@ -11,17 +11,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path"
 	"sync"
 )
 
-// ============================================================
-// HTTP Adapter（fan-out + reduce）
-// 吞吐优先：允许内存拷贝，并行度最大化
-// ============================================================
+const maxBodySize = 1 << 20 // 1MB: HTTP body 大小上限
 
 type HTTPAdapter struct {
 	router    *upstream.Router
-	pool      *upstream.Pool
+	pools     *upstream.PoolManager
 	injector  *identity.Injector
 	whitelist *authz.Whitelist
 	scrubber  *filter.Scrubber
@@ -29,14 +27,14 @@ type HTTPAdapter struct {
 
 func NewHTTPAdapter(
 	router *upstream.Router,
-	pool *upstream.Pool,
+	pools *upstream.PoolManager,
 	injector *identity.Injector,
 	whitelist *authz.Whitelist,
 	scrubber *filter.Scrubber,
 ) *HTTPAdapter {
 	return &HTTPAdapter{
 		router:    router,
-		pool:      pool,
+		pools:     pools,
 		injector:  injector,
 		whitelist: whitelist,
 		scrubber:  scrubber,
@@ -49,108 +47,106 @@ func (a *HTTPAdapter) Detect(payload []byte) bool {
 	return DetectProtocol(payload) == ProtocolHTTP
 }
 
-// ============================================================
-// Handle：解析 → fan-out → reduce → 注入 → 转发 → 响应过滤
-//
-// fan-out 阶段（并行）:
-//   g1: Router.Resolve(host, path)  → appID + backend
-//   g2: Whitelist.Check(from, to, path, method) → allowed
-//
-// reduce 阶段（串行）:
-//   合并路由 + 白名单结果
-//   ScrubRequest(headers, appID) → 过滤请求 headers
-//   Inject(headers, appID) → 注入 X-App-ID
-//
-// 转发阶段（串行）:
-//   encode → pool.Get → write → read response → ScrubResponse
-// ============================================================
-
 func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
-	// 1. 解析 HTTP
 	parsed, err := parseHTTP(req.RawPayload)
 	if err != nil {
 		return &ForwardResponse{Err: fmt.Errorf("parse HTTP: %w", err)}
 	}
 
-	// 2. fan-out：路由解析 + 白名单校验（互不依赖，并行执行）
-	type routeResult struct {
-		app *upstream.AppConfig
-		err error
+	// ========================================================
+	// Phase 1: 双向路由解析
+	// ========================================================
+	// sourceApp: 握手包 Target 确定（可信，设备原本要连的应用）
+	// destApp:   HTTP Host+Path 确定（请求实际要到达的应用）
+	var sourceApp, destApp *upstream.AppConfig
+
+	if req.Target != "" {
+		sourceApp, _ = a.router.ResolveByTarget(req.Target)
 	}
-	type authzResult struct {
-		allowed bool
-		ttl     string
+	destApp, err = a.router.Resolve(parsed.Host, parsed.Path)
+	if err != nil {
+		return &ForwardResponse{Err: fmt.Errorf("route: %w", err)}
 	}
 
-	routeCh := make(chan routeResult, 1)
+	// 同应用请求: source 和 dest 相同，或 source 未确定
+	// 跨应用请求: source 和 dest 不同
+	isCrossApp := sourceApp != nil && sourceApp.ID != destApp.ID
+
+	// ========================================================
+	// Phase 2: 白名单 + 字段过滤（并行）
+	// ========================================================
+	type authzResult struct {
+		allowed bool
+	}
+	type scrubResult struct {
+		headers map[string]string
+	}
+
 	authzCh := make(chan authzResult, 1)
+	scrubCh := make(chan scrubResult, 1)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	// g1: 路由解析（只看 host + path）
-	host := parsed.Host
-	path := parsed.Path
 	go func() {
 		defer wg.Done()
-		app, err := a.router.Resolve(host, path)
-		routeCh <- routeResult{app: app, err: err}
+		if isCrossApp {
+			// 跨应用: from=sourceApp, to=destApp
+			allowed, _ := a.whitelist.Check(sourceApp.ID, destApp.ID, parsed.Path, parsed.Method)
+			authzCh <- authzResult{allowed: allowed}
+		} else {
+			// 同应用: 默认允许
+			authzCh <- authzResult{allowed: true}
+		}
 	}()
 
-	// g2: 白名单校验（只看 from + to + path + method，与路由无关）
-	devUUID := req.DeviceUUID
-	target := req.Target
-	method := parsed.Method
 	go func() {
 		defer wg.Done()
-		allowed, ttl := a.whitelist.Check(devUUID, target, path, method)
-		authzCh <- authzResult{allowed: allowed, ttl: ttl}
+		filtered := a.scrubber.ScrubRequest(parsed.Headers, destApp.ID)
+		scrubCh <- scrubResult{headers: filtered}
 	}()
 
 	wg.Wait()
-	close(routeCh)
 	close(authzCh)
+	close(scrubCh)
 
-	// 3. reduce：合并 fan-out 结果
-	route := <-routeCh
-	if route.err != nil {
-		return &ForwardResponse{Err: fmt.Errorf("route: %w", route.err)}
-	}
-
+	// reduce
 	authzRes := <-authzCh
 	if !authzRes.allowed {
-		return &ForwardResponse{Err: fmt.Errorf("cross-app denied: %s → %s", devUUID, target)}
+		srcID := "unknown"
+		if sourceApp != nil {
+			srcID = sourceApp.ID
+		}
+		return &ForwardResponse{Err: fmt.Errorf("cross-app denied: %s → %s", srcID, destApp.ID)}
 	}
-	_ = authzRes.ttl // TODO: token 签发
 
-	appID := route.app.ID
+	scrubRes := <-scrubCh
+	finalHeaders := a.injector.Inject(scrubRes.headers, destApp.ID)
 
-	// 4. 字段过滤 + 注入（串行，依赖 appID）
-	filteredHeaders := a.scrubber.ScrubRequest(parsed.Headers, appID)
-	finalHeaders := a.injector.Inject(filteredHeaders, appID)
+	fullReq := encodeHTTP(parsed.Method, parsed.RawURI, parsed.Host, finalHeaders, parsed.Body)
 
-	// 5. 重新编码 HTTP 请求
-	fullReq := encodeHTTP(parsed.Method, parsed.Path, parsed.Host, finalHeaders, parsed.Body)
-
-	// 6. 转发
-	backend := route.app.Backend
-	resp, err := a.forward(backend, fullReq)
+	// ========================================================
+	// Phase 3: 转发到目标应用后端
+	// ========================================================
+	resp, err := a.forward(destApp.ID, fullReq)
 	if err != nil {
 		return &ForwardResponse{Err: err}
 	}
 
-	// 7. 响应过滤
+	// ========================================================
+	// Phase 4: 响应过滤
+	// ========================================================
 	respHeaders, respBody := splitHTTPResponse(resp)
-	_ = a.scrubber.ScrubResponse(respHeaders, appID)
+	scrubbedRespHeaders := a.scrubber.ScrubResponse(respHeaders, destApp.ID)
+	fullResp := encodeHTTPResponse(resp, scrubbedRespHeaders, respBody)
 
-	return &ForwardResponse{Payload: respBody}
+	return &ForwardResponse{Payload: fullResp}
 }
 
-// forward 发送请求到后端并读取响应
-func (a *HTTPAdapter) forward(backend string, data []byte) ([]byte, error) {
-	conn, err := a.pool.Get(backend)
+func (a *HTTPAdapter) forward(appID string, data []byte) ([]byte, error) {
+	conn, backend, err := a.pools.Get(appID)
 	if err != nil {
-		return nil, fmt.Errorf("pool get %s: %w", backend, err)
+		return nil, fmt.Errorf("pool get %s: %w", appID, err)
 	}
 
 	if _, err := conn.Write(data); err != nil {
@@ -168,7 +164,7 @@ func (a *HTTPAdapter) forward(backend string, data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("read from %s: %w", backend, err)
 	}
 
-	a.pool.Put(backend, conn)
+	conn.Close()
 
 	if len(resp) > 10<<20 {
 		return nil, fmt.Errorf("response too large: %d bytes", len(resp))
@@ -188,9 +184,12 @@ func parseHTTP(raw []byte) (*ParsedHTTP, error) {
 	}
 	defer req.Body.Close()
 
-	body, err := io.ReadAll(req.Body)
+	body, err := io.ReadAll(io.LimitReader(req.Body, maxBodySize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read body: %w", err)
+	}
+	if len(body) > maxBodySize {
+		return nil, fmt.Errorf("request body too large: %d bytes (limit %d)", len(body), maxBodySize)
 	}
 
 	headers := make(map[string]string, len(req.Header))
@@ -200,9 +199,20 @@ func parseHTTP(raw []byte) (*ParsedHTTP, error) {
 		}
 	}
 
+	cleanPath := path.Clean(req.URL.Path)
+	if cleanPath == "." {
+		cleanPath = "/"
+	}
+
+	cleanURI := cleanPath
+	if req.URL.RawQuery != "" {
+		cleanURI = cleanPath + "?" + req.URL.RawQuery
+	}
+
 	return &ParsedHTTP{
 		Method:  req.Method,
-		Path:    req.URL.Path,
+		Path:    cleanPath,
+		RawURI:  cleanURI,
 		Host:    req.Host,
 		Headers: headers,
 		Body:    body,
@@ -212,7 +222,7 @@ func parseHTTP(raw []byte) (*ParsedHTTP, error) {
 
 func encodeHTTP(method, path, host string, headers map[string]string, body []byte) []byte {
 	var buf bytes.Buffer
-	buf.Grow(len(body) + 256) // 预分配
+	buf.Grow(len(body) + 256)
 	fmt.Fprintf(&buf, "%s %s HTTP/1.1\r\n", method, path)
 	fmt.Fprintf(&buf, "Host: %s\r\n", host)
 	for k, v := range headers {
@@ -244,4 +254,29 @@ func splitHTTPResponse(resp []byte) (map[string]string, []byte) {
 		headers[key] = val
 	}
 	return headers, body
+}
+
+func encodeHTTPResponse(originalResp []byte, scrubbedHeaders map[string]string, body []byte) []byte {
+	idx := bytes.Index(originalResp, []byte("\r\n\r\n"))
+	if idx < 0 {
+		return originalResp
+	}
+
+	headerPart := originalResp[:idx]
+	firstLineEnd := bytes.Index(headerPart, []byte("\r\n"))
+	if firstLineEnd < 0 {
+		return originalResp
+	}
+	statusLine := headerPart[:firstLineEnd]
+
+	var buf bytes.Buffer
+	buf.Write(statusLine)
+	buf.WriteString("\r\n")
+	for k, v := range scrubbedHeaders {
+		fmt.Fprintf(&buf, "%s: %s\r\n", k, v)
+	}
+	fmt.Fprintf(&buf, "Content-Length: %d\r\n", len(body))
+	buf.WriteString("\r\n")
+	buf.Write(body)
+	return buf.Bytes()
 }

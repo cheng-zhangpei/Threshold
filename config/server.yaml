@@ -172,7 +172,7 @@ direct_connect:
 
   # 监听地址，客户端的 libthreshold.so 将连接此地址
   # 格式: [host]:port，留空 ":port" 表示监听所有网卡
-  listen_addr: ":9999"
+  listen_addr: ":9998"
 
   # TLS 服务端证书文件路径（PEM 格式）
   # 客户端需要信任签发此证书的 CA，否则 TLS 握手失败
@@ -272,3 +272,71 @@ direct_connect:
   # 10485760 = 10MB
   max_response_size: 10485760
 wal_dir: "./data/wal"
+# ============================================================
+# Security Runtime 配置
+# ============================================================
+security_runtime:
+  enabled: false
+
+  upstream:
+    apps:
+      - id: "app-a"
+        domains: ["app-a.example.com"]
+        paths: ["/api/a/*"]
+        backends:
+          - "10.0.1.10:8080"
+          - "10.0.1.11:8080"
+        subnet: "10.0.1.0/24"
+        lb_policy: "round_robin"
+        pool:
+          max_per_host: 20
+          min_idle: 5
+          local_addr: "10.0.1.1:0"
+          max_lifetime: "60s"
+          max_idle: "5m"
+      - id: "app-b"
+        domains: ["*.app-b.svc.cluster.local"]
+        paths: ["/api/b/*"]
+        backends:
+          - "10.0.2.10:8080"
+          - "10.0.2.11:8080"
+        subnet: "10.0.2.0/24"
+        lb_policy: "round_robin"
+        pool:
+          max_per_host: 10
+          min_idle: 2
+          local_addr: "10.0.2.1:0"
+
+  pool_manager:
+    apps:
+      - app_id: "app-a"
+        local_addr: "10.0.1.1:0"
+        max_per_host: 20
+        min_idle: 5
+      - app_id: "app-b"
+        local_addr: "10.0.2.1:0"
+        max_per_host: 10
+        min_idle: 2
+
+  identity:
+    header: "X-App-ID"
+
+  cross_app:
+    default_policy: "deny"
+    whitelist:
+      - from: "app-a"
+        to: "app-b"
+        paths: ["/api/b/notify"]
+        method: "POST"
+        token_ttl: "5m"
+    token_secret: "${CROSS_APP_TOKEN_SECRET}"
+
+  field_filter:
+    - app: "app-a"
+      strip_headers: ["X-App-A-Internal", "X-App-A-Debug"]
+      strip_cookies: ["app_a_session"]
+      cookie_domain: ".app-a.xxx.com"
+    - app: "app-b"
+      strip_headers: ["X-App-B-Internal"]
+      strip_cookies: ["app_b_session"]
+      cookie_domain: ".app-b.xxx.com"

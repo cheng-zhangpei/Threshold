@@ -9,19 +9,16 @@ import (
 )
 
 // ============================================================
-// NewRuntime 测试
+// NewRuntime
 // ============================================================
 
 func TestNewRuntime_ValidConfig(t *testing.T) {
 	cfg := RuntimeConfig{
 		Upstream: &upstream.UpstreamConfig{
 			Apps: []upstream.AppConfig{
-				{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
+				{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
 			},
 		},
-		Identity: nil,
-		Authz:    nil,
-		Filter:   nil,
 	}
 
 	rt, err := NewRuntime(cfg)
@@ -37,8 +34,8 @@ func TestNewRuntime_InvalidUpstream(t *testing.T) {
 	cfg := RuntimeConfig{
 		Upstream: &upstream.UpstreamConfig{
 			Apps: []upstream.AppConfig{
-				{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
-				{ID: "app-a", Domains: []string{"b.example.com"}, Backend: "10.0.2.10:8080"}, // 重复 ID
+				{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+				{ID: "app-a", Domains: []string{"b.example.com"}, Backends: []string{"10.0.2.10:8080"}},
 			},
 		},
 	}
@@ -52,7 +49,7 @@ func TestNewRuntime_InvalidUpstream(t *testing.T) {
 func TestNewRuntime_NilConfig(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{})
 	if err != nil {
-		t.Fatalf("nil config should not error: %v", err)
+		t.Fatalf("nil config: %v", err)
 	}
 	if rt == nil {
 		t.Fatal("runtime should not be nil")
@@ -60,34 +57,32 @@ func TestNewRuntime_NilConfig(t *testing.T) {
 }
 
 // ============================================================
-// Process 测试（HTTP 协议路由到 HTTP adapter）
+// Process
 // ============================================================
 
 func TestProcess_HTTP_RoutedToHTTPAdapter(t *testing.T) {
-	// 构建完整的 runtime
 	upstreamCfg := &upstream.UpstreamConfig{
 		Apps: []upstream.AppConfig{
-			{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "127.0.0.1:1"}, // 不可达，但够做路由测试
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"127.0.0.1:1"}},
 		},
 	}
 
 	router, _ := upstream.NewRouter(upstreamCfg)
-	pool := upstream.NewPool(upstreamCfg)
-	defer pool.Close()
+	pools := upstream.NewPoolManager(nil, upstreamCfg)
+	defer pools.Close()
 
 	injector := identity.NewInjector(nil)
 	whitelist := authz.NewWhitelist(&authz.AuthzConfig{DefaultPolicy: "allow"})
 	scrubber := filter.NewScrubber(nil)
 
-	httpAdapter := NewHTTPAdapter(router, pool, injector, whitelist, scrubber)
-	genericAdapter := NewGenericAdapter(router, pool)
+	httpAdapter := NewHTTPAdapter(router, pools, injector, whitelist, scrubber)
+	genericAdapter := NewGenericAdapter(router, pools)
 
 	rt := &defaultRuntime{
 		adapters: []Adapter{httpAdapter},
 		fallback: genericAdapter,
 	}
 
-	// HTTP 请求应该被 HTTP adapter 处理
 	httpPayload := []byte("GET /api/vms HTTP/1.1\r\nHost: a.example.com\r\n\r\n")
 	resp := rt.Process(&ForwardRequest{
 		ConnID:     "test-1",
@@ -96,47 +91,74 @@ func TestProcess_HTTP_RoutedToHTTPAdapter(t *testing.T) {
 		RawPayload: httpPayload,
 	})
 
-	// 应该返回错误（后端不可达），但不会 panic
 	if resp == nil {
 		t.Fatal("response should not be nil")
 	}
-	t.Logf("HTTP process result: err=%v", resp.Err)
+	t.Logf("HTTP process: err=%v", resp.Err)
 }
 
 func TestProcess_Generic_Fallback(t *testing.T) {
 	upstreamCfg := &upstream.UpstreamConfig{
 		Apps: []upstream.AppConfig{
-			{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "127.0.0.1:1"},
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"127.0.0.1:1"}},
 		},
 	}
 
 	router, _ := upstream.NewRouter(upstreamCfg)
-	pool := upstream.NewPool(upstreamCfg)
-	defer pool.Close()
+	pools := upstream.NewPoolManager(nil, upstreamCfg)
+	defer pools.Close()
 
-	genericAdapter := NewGenericAdapter(router, pool)
+	genericAdapter := NewGenericAdapter(router, pools)
 
 	rt := &defaultRuntime{
-		adapters: []Adapter{}, // 没有 HTTP adapter
+		adapters: []Adapter{},
 		fallback: genericAdapter,
 	}
 
-	// 非 HTTP payload 应该走 generic
 	resp := rt.Process(&ForwardRequest{
 		ConnID:     "test-2",
 		DeviceUUID: "device-1",
 		Target:     "127.0.0.1:1",
-		RawPayload: []byte{0x54, 0x48, 0x01}, // Threshold magic
+		RawPayload: []byte{0x54, 0x48, 0x01},
 	})
 
 	if resp == nil {
 		t.Fatal("response should not be nil")
 	}
-	t.Logf("Generic process result: err=%v", resp.Err)
+	t.Logf("Generic process: err=%v", resp.Err)
+}
+
+func TestProcess_WithPoolManager(t *testing.T) {
+	upstreamCfg := &upstream.UpstreamConfig{
+		Apps: []upstream.AppConfig{
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-b", Domains: []string{"b.example.com"}, Backends: []string{"10.0.2.10:8080"}},
+		},
+	}
+
+	mgrCfg := &upstream.PoolManagerConfig{
+		Apps: []upstream.AppPoolConfig{
+			{AppID: "app-a", LocalAddr: "10.0.1.1:0", MaxPerHost: 10},
+			{AppID: "app-b", LocalAddr: "10.0.2.1:0", MaxPerHost: 10},
+		},
+	}
+
+	rt, err := NewRuntime(RuntimeConfig{
+		Upstream:    upstreamCfg,
+		PoolManager: mgrCfg,
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+
+	// 验证 runtime 能创建（pool manager 配置正确）
+	if rt == nil {
+		t.Fatal("runtime should not be nil")
+	}
 }
 
 // ============================================================
-// Config 测试
+// Config
 // ============================================================
 
 func TestConfig_ToRuntimeConfig(t *testing.T) {
@@ -144,7 +166,12 @@ func TestConfig_ToRuntimeConfig(t *testing.T) {
 		Enabled: true,
 		Upstream: upstream.UpstreamConfig{
 			Apps: []upstream.AppConfig{
-				{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
+				{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			},
+		},
+		PoolManager: upstream.PoolManagerConfig{
+			Apps: []upstream.AppPoolConfig{
+				{AppID: "app-a", LocalAddr: "10.0.1.1:0"},
 			},
 		},
 		Identity: identity.Config{Header: "X-App-ID"},
@@ -160,6 +187,9 @@ func TestConfig_ToRuntimeConfig(t *testing.T) {
 
 	if rtCfg.Upstream == nil {
 		t.Error("upstream should not be nil")
+	}
+	if rtCfg.PoolManager == nil {
+		t.Error("pool manager should not be nil")
 	}
 	if rtCfg.Identity == nil {
 		t.Error("identity should not be nil")

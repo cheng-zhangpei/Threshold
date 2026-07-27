@@ -5,6 +5,7 @@ import (
 	"Threshold/server/fingerprint"
 	"Threshold/server/portrait"
 	"Threshold/server/router/router_v2"
+	"Threshold/server/security"
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
@@ -13,6 +14,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -127,6 +129,7 @@ type Deps struct {
 	Router   *router_v2.Router
 	Engine   DecisionEvaluator
 	Portrait *portrait.Store
+	Runtime  security.Runtime // 可选，nil 时走原始转发
 }
 
 // ============================================================
@@ -358,6 +361,7 @@ type Listener struct {
 	fp        FingerMatcher
 	alert     AlertSender
 	deps      Deps
+	runtime   security.Runtime // 可选，从 deps 中获取
 	pool      *ConnPool
 	ln        net.Listener
 	closeCh   chan struct{}
@@ -375,6 +379,7 @@ func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 		fp:      fp,
 		alert:   alert,
 		deps:    deps,
+		runtime: deps.Runtime,
 		pool:    NewConnPool(&cfg),
 		closeCh: make(chan struct{}),
 		sem:     make(chan struct{}, cfg.MaxConns),
@@ -557,7 +562,34 @@ func (l *Listener) handle(conn *tls.Conn) {
 }
 
 func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remote string, reqData []byte) {
-	l.forwardWithPool(conn, target, reqData)
+	if l.runtime != nil {
+		resp := l.runtime.Process(&security.ForwardRequest{
+			ConnID:     connID,
+			DeviceUUID: deviceUUID,
+			Target:     target,
+			RawPayload: reqData,
+		})
+		if resp.Err != nil {
+			log.Printf("[tcplistener] runtime error: %v", resp.Err)
+			// 区分安全阻断和网络错误
+			if isSecurityDeny(resp.Err) {
+				writeRespFrame(conn, StatusBlocked, nil)
+			} else {
+				writeRespFrame(conn, StatusError, nil)
+			}
+			return
+		}
+		writeRespFrame(conn, StatusOK, resp.Payload)
+	} else {
+		l.forwardWithPool(conn, target, reqData)
+	}
+}
+
+// isSecurityDeny 判断是否为安全策略拒绝（vs 网络/上游错误）
+func isSecurityDeny(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "cross-app denied") ||
+		strings.Contains(msg, "route:")
 }
 
 // ============================================================

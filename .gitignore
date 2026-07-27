@@ -5,3 +5,4 @@ libthreshold/cmake-build-debug
 libthreshold/.idea
 libthreshold/build
 .idea
+libthreshold/build/CMakeFiles/

@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -114,6 +115,10 @@ func main() {
 	flag.IntVar(&conc, "c", 10, "concurrency (number of goroutines)")
 	flag.DurationVar(&duration, "d", 30*time.Second, "test duration")
 	flag.StringVar(&reqType, "req", "get", "request type: get | set")
+	var caCert, clientCert, clientKey string
+	flag.StringVar(&caCert, "ca", "./data/ca/ca.crt", "CA cert file")
+	flag.StringVar(&clientCert, "cert", "", "client cert file (auto-detect if empty)")
+	flag.StringVar(&clientKey, "key", "", "client key file (auto-detect if empty)")
 	flag.Parse()
 
 	reqType = strings.ToLower(reqType)
@@ -138,6 +143,14 @@ func main() {
 
 	var stats *Stats
 
+	// 自动检测 cert 路径
+	if clientCert == "" {
+		clientCert = fmt.Sprintf("./data/certs/%s.crt", uuid)
+	}
+	if clientKey == "" {
+		clientKey = fmt.Sprintf("./data/certs/%s.key", uuid)
+	}
+
 	switch mode {
 	case "direct":
 		makeRequest := makeDirectRequest(addr, reqType)
@@ -160,7 +173,7 @@ func main() {
 		stats = runBenchmarkSingle(makeRequest, conc, duration)
 
 	case "tls":
-		funcs := makeTLSFuncs(addr, target, uuid, reqType, conc)
+		funcs := makeTLSFuncs(addr, target, uuid, reqType, conc, caCert, clientCert, clientKey)
 		fmt.Print("Warming up... ")
 		for _, fn := range funcs {
 			for i := 0; i < 5; i++ {
@@ -409,21 +422,21 @@ func makeSocks5Request(proxyAddr, targetAddr, reqType string) func(string) error
 // 每个 goroutine 独占一条 TLS 长连接
 // ============================================================
 
-func makeTLSFuncs(proxyAddr, targetAddr, deviceUUID, reqType string, concurrency int) []func(string) error {
+func makeTLSFuncs(proxyAddr, targetAddr, deviceUUID, reqType string, concurrency int, caCert, clientCert, clientKey string) []func(string) error {
 	funcs := make([]func(string) error, concurrency)
 	for i := 0; i < concurrency; i++ {
-		funcs[i] = makeSingleTLSFunc(proxyAddr, targetAddr, deviceUUID, reqType)
+		funcs[i] = makeSingleTLSFunc(proxyAddr, targetAddr, deviceUUID, reqType, caCert, clientCert, clientKey)
 	}
 	return funcs
 }
 
-func makeSingleTLSFunc(proxyAddr, targetAddr, deviceUUID, reqType string) func(string) error {
-	conn := tlsConnect(proxyAddr, targetAddr, deviceUUID)
+func makeSingleTLSFunc(proxyAddr, targetAddr, deviceUUID, reqType, caCert, clientCert, clientKey string) func(string) error {
+	conn := tlsConnect(proxyAddr, targetAddr, deviceUUID, caCert, clientCert, clientKey)
 
 	return func(key string) error {
 		// 连接断了就重连
 		if conn == nil {
-			conn = tlsConnect(proxyAddr, targetAddr, deviceUUID)
+			conn = tlsConnect(proxyAddr, targetAddr, deviceUUID, caCert, clientCert, clientKey)
 			if conn == nil {
 				return fmt.Errorf("reconnect failed")
 			}
@@ -480,10 +493,33 @@ func makeSingleTLSFunc(proxyAddr, targetAddr, deviceUUID, reqType string) func(s
 }
 
 // tlsConnect 建立 TLS 连接 + 发送握手包
-func tlsConnect(proxyAddr, targetAddr, deviceUUID string) *tls.Conn {
-	conn, err := tls.Dial("tcp", proxyAddr, &tls.Config{
+func tlsConnect(proxyAddr, targetAddr, deviceUUID, caCert, clientCert, clientKey string) *tls.Conn {
+	tlsCfg := &tls.Config{
 		InsecureSkipVerify: true,
-	})
+	}
+
+	// 加载客户端证书（mTLS）
+	if clientCert != "" && clientKey != "" {
+		cert, err := tls.LoadX509KeyPair(clientCert, clientKey)
+		if err != nil {
+			return nil
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+	}
+
+	// 加载 CA 证书验证服务端
+	if caCert != "" {
+		caPEM, err := os.ReadFile(caCert)
+		if err == nil {
+			caPool := x509.NewCertPool()
+			if caPool.AppendCertsFromPEM(caPEM) {
+				tlsCfg.RootCAs = caPool
+				tlsCfg.InsecureSkipVerify = false
+			}
+		}
+	}
+
+	conn, err := tls.Dial("tcp", proxyAddr, tlsCfg)
 	if err != nil {
 		return nil
 	}

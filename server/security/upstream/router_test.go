@@ -17,8 +17,8 @@ func TestValidateConfig_Nil(t *testing.T) {
 func TestValidateConfig_Valid(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"a.example.com"}, Paths: []string{"/api/a/*"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-b", Domains: []string{"b.example.com"}, Paths: []string{"/api/b/*"}, Backend: "10.0.2.10:8080"},
+			{ID: "app-a", Domains: []string{"a.example.com"}, Paths: []string{"/api/a/*"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-b", Domains: []string{"b.example.com"}, Paths: []string{"/api/b/*"}, Backends: []string{"10.0.2.10:8080"}},
 		},
 	}
 	if err := ValidateConfig(cfg); err != nil {
@@ -29,7 +29,7 @@ func TestValidateConfig_Valid(t *testing.T) {
 func TestValidateConfig_EmptyID(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
+			{ID: "", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
 		},
 	}
 	if err := ValidateConfig(cfg); err == nil {
@@ -40,8 +40,8 @@ func TestValidateConfig_EmptyID(t *testing.T) {
 func TestValidateConfig_DuplicateID(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"a1.example.com"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-a", Domains: []string{"a2.example.com"}, Backend: "10.0.2.10:8080"},
+			{ID: "app-a", Domains: []string{"a1.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-a", Domains: []string{"a2.example.com"}, Backends: []string{"10.0.2.10:8080"}},
 		},
 	}
 	if err := ValidateConfig(cfg); err == nil {
@@ -52,8 +52,8 @@ func TestValidateConfig_DuplicateID(t *testing.T) {
 func TestValidateConfig_BackendOverlap(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-b", Domains: []string{"b.example.com"}, Backend: "10.0.1.10:8080"},
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-b", Domains: []string{"b.example.com"}, Backends: []string{"10.0.1.10:8080"}},
 		},
 	}
 	if err := ValidateConfig(cfg); err == nil {
@@ -64,8 +64,8 @@ func TestValidateConfig_BackendOverlap(t *testing.T) {
 func TestValidateConfig_DomainOverlap(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"shared.example.com"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-b", Domains: []string{"shared.example.com"}, Backend: "10.0.2.10:8080"},
+			{ID: "app-a", Domains: []string{"shared.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-b", Domains: []string{"shared.example.com"}, Backends: []string{"10.0.2.10:8080"}},
 		},
 	}
 	if err := ValidateConfig(cfg); err == nil {
@@ -76,8 +76,8 @@ func TestValidateConfig_DomainOverlap(t *testing.T) {
 func TestValidateConfig_DomainCaseInsensitive(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"App.Example.COM"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-b", Domains: []string{"app.example.com"}, Backend: "10.0.2.10:8080"},
+			{ID: "app-a", Domains: []string{"App.Example.COM"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-b", Domains: []string{"app.example.com"}, Backends: []string{"10.0.2.10:8080"}},
 		},
 	}
 	if err := ValidateConfig(cfg); err == nil {
@@ -99,7 +99,7 @@ func TestValidateConfig_NoBackend(t *testing.T) {
 func TestValidateConfig_NoRoutes(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Backend: "10.0.1.10:8080"},
+			{ID: "app-a", Backends: []string{"10.0.1.10:8080"}},
 		},
 	}
 	if err := ValidateConfig(cfg); err == nil {
@@ -127,8 +127,8 @@ func TestNewRouter_NilConfig(t *testing.T) {
 func TestNewRouter_InvalidConfig(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-a", Domains: []string{"b.example.com"}, Backend: "10.0.2.10:8080"},
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-a", Domains: []string{"b.example.com"}, Backends: []string{"10.0.2.10:8080"}},
 		},
 	}
 	r, err := NewRouter(cfg)
@@ -143,7 +143,7 @@ func TestNewRouter_InvalidConfig(t *testing.T) {
 func TestNewRouter_ValidConfig(t *testing.T) {
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
 		},
 	}
 	r, err := NewRouter(cfg)
@@ -163,8 +163,8 @@ func testRouter(t *testing.T) *Router {
 	t.Helper()
 	cfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"app-a.example.com"}, Paths: []string{"/api/a/*"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-b", Domains: []string{"app-b.example.com"}, Paths: []string{"/api/b/*"}, Backend: "10.0.2.10:8080"},
+			{ID: "app-a", Domains: []string{"app-a.example.com"}, Paths: []string{"/api/a/*"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-b", Domains: []string{"app-b.example.com"}, Paths: []string{"/api/b/*"}, Backends: []string{"10.0.2.10:8080"}},
 		},
 	}
 	r, err := NewRouter(cfg)
@@ -280,7 +280,7 @@ func TestReload_Valid(t *testing.T) {
 
 	newCfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-c", Domains: []string{"c.example.com"}, Backend: "10.0.3.10:8080"},
+			{ID: "app-c", Domains: []string{"c.example.com"}, Backends: []string{"10.0.3.10:8080"}},
 		},
 	}
 	if err := r.Reload(newCfg); err != nil {
@@ -307,8 +307,8 @@ func TestReload_Invalid(t *testing.T) {
 
 	badCfg := &UpstreamConfig{
 		Apps: []AppConfig{
-			{ID: "app-a", Domains: []string{"a.example.com"}, Backend: "10.0.1.10:8080"},
-			{ID: "app-a", Domains: []string{"b.example.com"}, Backend: "10.0.2.10:8080"},
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-a", Domains: []string{"b.example.com"}, Backends: []string{"10.0.2.10:8080"}},
 		},
 	}
 	if err := r.Reload(badCfg); err == nil {
@@ -371,5 +371,226 @@ func TestMatchPath_Exact(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("matchPath(%q, %q) = %v, want %v", tt.path, tt.pattern, got, tt.want)
 		}
+	}
+}
+
+// ============================================================
+// 通配符域名匹配测试
+// ============================================================
+
+func TestResolve_WildcardDomain(t *testing.T) {
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"*.app-a.svc.cluster.local"}, Backends: []string{"10.0.1.10:8080"}},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	tests := []struct {
+		host string
+		want bool
+	}{
+		{"pod-1.app-a.svc.cluster.local", true},
+		{"pod-2.app-a.svc.cluster.local", true},
+		{"app-a.svc.cluster.local", false},     // 没有子域
+		{"x.y.app-a.svc.cluster.local", false}, // 多级子域
+		{"app-b.svc.cluster.local", false},     // 不匹配
+	}
+	for _, tt := range tests {
+		_, err := r.Resolve(tt.host, "/")
+		got := err == nil
+		if got != tt.want {
+			t.Errorf("Resolve host=%q match=%v want=%v", tt.host, got, tt.want)
+		}
+	}
+}
+
+func TestResolve_MixedExactAndWildcard(t *testing.T) {
+	// 精确匹配优先于通配符
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"exact.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "app-b", Domains: []string{"*.example.com"}, Backends: []string{"10.0.2.10:8080"}},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	// exact.example.com → app-a（精确匹配优先）
+	app, err := r.Resolve("exact.example.com", "/")
+	if err != nil || app.ID != "app-a" {
+		t.Errorf("exact match: got %q, want app-a", app.ID)
+	}
+
+	// other.example.com → app-b（通配符匹配）
+	app, err = r.Resolve("other.example.com", "/")
+	if err != nil || app.ID != "app-b" {
+		t.Errorf("wildcard match: got %q, want app-b", app.ID)
+	}
+}
+
+func TestResolve_K8sScenario(t *testing.T) {
+	// 模拟 K8s 场景：多个服务通过通配符绑定到同一个 app
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"*.app-a.default.svc.cluster.local"}, Backends: []string{"10.0.1.10:8080", "10.0.1.11:8080"}},
+			{ID: "app-b", Domains: []string{"*.app-b.default.svc.cluster.local"}, Backends: []string{"10.0.2.10:8080"}},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	app, err := r.Resolve("web-0.app-a.default.svc.cluster.local", "/api")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if app.ID != "app-a" {
+		t.Errorf("got %q, want app-a", app.ID)
+	}
+	if len(app.Backends) != 2 {
+		t.Errorf("backends count = %d, want 2", len(app.Backends))
+	}
+}
+
+func TestResolve_MixedIPAndDomain(t *testing.T) {
+	// 一个 app 有 IP backend，另一个有 domain backend
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "legacy", Domains: []string{"legacy.example.com"}, Backends: []string{"10.0.1.10:8080"}},
+			{ID: "k8s-app", Domains: []string{"*.k8s.local"}, Backends: []string{"service.default.svc.cluster.local:8080"}},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	// IP backend
+	app, _ := r.Resolve("legacy.example.com", "/")
+	if app.ID != "legacy" || app.Backends[0] != "10.0.1.10:8080" {
+		t.Errorf("legacy: got %q / %q", app.ID, app.Backends[0])
+	}
+
+	// Domain backend
+	app, _ = r.Resolve("api.k8s.local", "/")
+	if app.ID != "k8s-app" || app.Backends[0] != "service.default.svc.cluster.local:8080" {
+		t.Errorf("k8s: got %q / %q", app.ID, app.Backends[0])
+	}
+}
+
+func TestResolve_MultipleBackends(t *testing.T) {
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"a.example.com"},
+				Backends: []string{"10.0.1.10:8080", "10.0.1.11:8080", "10.0.1.12:8080"}},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	app, _ := r.Resolve("a.example.com", "/")
+	if len(app.Backends) != 3 {
+		t.Errorf("backends count = %d, want 3", len(app.Backends))
+	}
+}
+
+// ============================================================
+// CIDR 子网匹配测试
+// ============================================================
+
+func TestResolveByTarget_CIDRMatch(t *testing.T) {
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}, Subnet: "10.0.1.0/24"},
+			{ID: "app-b", Domains: []string{"b.example.com"}, Backends: []string{"10.0.2.10:8080"}, Subnet: "10.0.2.0/24"},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	tests := []struct {
+		target string
+		want   string
+	}{
+		{"10.0.1.10:8080", "app-a"}, // 精确匹配
+		{"10.0.1.99:9999", "app-a"}, // CIDR 匹配
+		{"10.0.2.10:8080", "app-b"},
+		{"10.0.2.200:1234", "app-b"}, // CIDR 匹配
+		{"10.0.3.1:8080", ""},        // 不匹配任何子网
+	}
+	for _, tt := range tests {
+		app, err := r.ResolveByTarget(tt.target)
+		if tt.want == "" {
+			if err == nil {
+				t.Errorf("ResolveByTarget(%q) should fail, got %q", tt.target, app.ID)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("ResolveByTarget(%q): %v", tt.target, err)
+			continue
+		}
+		if app.ID != tt.want {
+			t.Errorf("ResolveByTarget(%q) = %q, want %q", tt.target, app.ID, tt.want)
+		}
+	}
+}
+
+func TestResolveByTarget_ExactBackendPriority(t *testing.T) {
+	// 精确匹配优先于 CIDR
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}, Subnet: "10.0.1.0/24"},
+			{ID: "app-b", Domains: []string{"b.example.com"}, Backends: []string{"10.0.1.10:9090"}, Subnet: "10.0.1.0/24"},
+		},
+	}
+	r, err := NewRouter(cfg)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	// 精确匹配 app-a 的 backend
+	app, _ := r.ResolveByTarget("10.0.1.10:8080")
+	if app.ID != "app-a" {
+		t.Errorf("exact match: got %q, want app-a", app.ID)
+	}
+
+	// 精确匹配 app-b 的 backend
+	app, _ = r.ResolveByTarget("10.0.1.10:9090")
+	if app.ID != "app-b" {
+		t.Errorf("exact match: got %q, want app-b", app.ID)
+	}
+}
+
+func TestValidateConfig_InvalidSubnet(t *testing.T) {
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}, Subnet: "not-a-cidr"},
+		},
+	}
+	if err := ValidateConfig(cfg); err == nil {
+		t.Error("invalid subnet should fail")
+	}
+}
+
+func TestValidateConfig_ValidSubnet(t *testing.T) {
+	cfg := &UpstreamConfig{
+		Apps: []AppConfig{
+			{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}, Subnet: "10.0.1.0/24"},
+		},
+	}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Errorf("valid subnet: %v", err)
 	}
 }

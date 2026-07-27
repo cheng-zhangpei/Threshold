@@ -8,118 +8,119 @@ import (
 	"fmt"
 )
 
-// ============================================================
-// 核心数据结构
-// ============================================================
-
-// ForwardRequest 转发请求（从 handle 传入，贯穿整个 Runtime）
 type ForwardRequest struct {
-	ConnID     string // 连接 ID
-	DeviceUUID string // 设备 UUID
-	Target     string // 原始目标地址（来自握手包）
-	RawPayload []byte // 帧的 Payload（原始数据）
+	ConnID     string
+	DeviceUUID string
+	Target     string // 可信：来自握手包的原始目标地址
+	RawPayload []byte
 }
 
-// ForwardResponse 转发响应（返回给 handle）
 type ForwardResponse struct {
-	Payload []byte // 响应 Payload
-	Err     error  // 错误（非 nil 时表示转发失败）
+	Payload []byte
+	Err     error
 }
 
-// ParsedHTTP 解析后的 HTTP 请求（仅 HTTP 协议时有值）
 type ParsedHTTP struct {
 	Method  string
-	Path    string
+	Path    string // 规范化后的路径（path.Clean）
+	RawURI  string // 保留 query string: /api/vms?status=running
 	Host    string
 	Headers map[string]string
 	Body    []byte
-	Raw     []byte // 原始字节（用于无法解析时回退）
+	Raw     []byte
 }
 
-// ResolvedUpstream 路由解析结果
 type ResolvedUpstream struct {
-	AppID   string // 应用 ID（如 "app-a"）
-	Backend string // 后端地址（如 "10.0.1.10:8080"）
+	AppID   string
+	Backend string
 }
 
-// ScrubResult 字段过滤结果
 type ScrubResult struct {
-	StripHeaders []string // 要删除的请求头
-	StripCookies []string // 要删除的 Cookie
+	StripHeaders []string
+	StripCookies []string
 }
 
-// ============================================================
-// Runtime 接口
-// ============================================================
-
-// Runtime 定义安全运行时的处理接口
-// 所有实现必须是无状态的，不做任何持久化
 type Runtime interface {
 	Process(req *ForwardRequest) *ForwardResponse
 }
 
-// ============================================================
-// Adapter 接口（协议适配器）
-// ============================================================
-
-// Adapter 协议适配器接口
 type Adapter interface {
-	// Name 适配器名称
 	Name() string
-
-	// Detect 检测 Payload 是否属于本协议
 	Detect(payload []byte) bool
-
-	// Handle 处理请求并返回响应
 	Handle(req *ForwardRequest) *ForwardResponse
 }
 
-// ============================================================
-// 默认实现
-// ============================================================
-
 type defaultRuntime struct {
-	adapters []Adapter
-	fallback Adapter // 兜底适配器（GenericAdapter）
+	adapters         []Adapter
+	fallback         Adapter
+	upstreamRouter   *upstream.Router
+	crossAppAuthz    *authz.Whitelist
+	fieldScrubber    *filter.Scrubber
+	identityInjector *identity.Injector
 }
 
 type RuntimeConfig struct {
-	Upstream *upstream.UpstreamConfig // 1.1 + 1.2
-	Identity *identity.Config        // 2.1
-	Authz    *authz.AuthzConfig      // 2.2
-	Filter   *filter.FilterConfig    // 3.1 + 3.2
+	Upstream    *upstream.UpstreamConfig
+	PoolManager *upstream.PoolManagerConfig
+	Identity    *identity.Config
+	Authz       *authz.AuthzConfig
+	Filter      *filter.FilterConfig
 }
 
-// NewRuntime 创建安全运行时实例。
-// 各子模块的配置校验在各自的 New 函数中完成，错误向上传播。
 func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
 	upstreamRouter, err := upstream.NewRouter(cfg.Upstream)
 	if err != nil {
 		return nil, fmt.Errorf("upstream router: %w", err)
 	}
 
-	upstreamPool := upstream.NewPool(cfg.Upstream)
+	poolManager := upstream.NewPoolManager(cfg.PoolManager, cfg.Upstream)
+
 	identityInjector := identity.NewInjector(cfg.Identity)
 	crossAppAuthz := authz.NewWhitelist(cfg.Authz)
 	fieldScrubber := filter.NewScrubber(cfg.Filter)
 
-	httpAdapter := NewHTTPAdapter(upstreamRouter, upstreamPool, identityInjector, crossAppAuthz, fieldScrubber)
-	genericAdapter := NewGenericAdapter(upstreamRouter, upstreamPool)
+	httpAdapter := NewHTTPAdapter(upstreamRouter, poolManager, identityInjector, crossAppAuthz, fieldScrubber)
+	genericAdapter := NewGenericAdapter(upstreamRouter, poolManager)
 
 	return &defaultRuntime{
-		adapters: []Adapter{httpAdapter},
-		fallback: genericAdapter,
+		adapters:         []Adapter{httpAdapter},
+		fallback:         genericAdapter,
+		upstreamRouter:   upstreamRouter,
+		crossAppAuthz:    crossAppAuthz,
+		fieldScrubber:    fieldScrubber,
+		identityInjector: identityInjector,
 	}, nil
 }
 
 func (r *defaultRuntime) Process(req *ForwardRequest) *ForwardResponse {
-	// 协议检测：按优先级遍历 adapters
 	for _, adapter := range r.adapters {
 		if adapter.Detect(req.RawPayload) {
 			return adapter.Handle(req)
 		}
 	}
-
-	// 没有匹配的适配器，走兜底
 	return r.fallback.Handle(req)
+}
+
+// Reload 统一热加载入口，依次 reload 各子模块
+// 任一模块校验失败则全部回滚（各模块内部已实现原子性）
+func (r *defaultRuntime) Reload(cfg RuntimeConfig) error {
+	if cfg.Upstream != nil {
+		if err := r.upstreamRouter.Reload(cfg.Upstream); err != nil {
+			return fmt.Errorf("upstream reload: %w", err)
+		}
+	}
+	if cfg.Authz != nil {
+		if err := r.crossAppAuthz.Reload(cfg.Authz); err != nil {
+			return fmt.Errorf("authz reload: %w", err)
+		}
+	}
+	if cfg.Filter != nil {
+		if err := r.fieldScrubber.Reload(cfg.Filter); err != nil {
+			return fmt.Errorf("filter reload: %w", err)
+		}
+	}
+	if cfg.Identity != nil {
+		r.identityInjector.Reload(cfg.Identity)
+	}
+	return nil
 }

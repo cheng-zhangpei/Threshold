@@ -13,23 +13,18 @@ import (
 // ============================================================
 
 type ServerConfig struct {
-	GRPC          GRPCConfig          `yaml:"grpc"`
-	Router        RouterConfig        `yaml:"router"`
-	Dispatch      DispatchConfig      `yaml:"dispatch"`
-	Fingerprint   FingerprintConfig   `yaml:"fingerprint"`
-	Portrait      PortraitConfig      `yaml:"portrait"`
-	Output        OutputConfig        `yaml:"output"`
-	Alert         AlertConfig         `yaml:"alert"`
-	TLS           TLSConfig           `yaml:"tls"`
-	DirectConnect DirectConnectConfig `yaml:"direct_connect"` // ← 新增
-	WALDir        string              `yaml:"wal_dir"`        // WAL 日志目录
-
+	GRPC            GRPCConfig            `yaml:"grpc"`
+	Router          RouterConfig          `yaml:"router"`
+	Dispatch        DispatchConfig        `yaml:"dispatch"`
+	Fingerprint     FingerprintConfig     `yaml:"fingerprint"`
+	Portrait        PortraitConfig        `yaml:"portrait"`
+	Output          OutputConfig          `yaml:"output"`
+	Alert           AlertConfig           `yaml:"alert"`
+	TLS             TLSConfig             `yaml:"tls"`
+	DirectConnect   DirectConnectConfig   `yaml:"direct_connect"`
+	SecurityRuntime SecurityRuntimeConfig `yaml:"security_runtime"`
+	WALDir          string                `yaml:"wal_dir"`
 }
-
-// ============
-// DirectConnectConfig 模式三：直连模式配置
-// 客户端通过 LD_PRELOAD 劫持 TCP 连接，经 TLS 直连安全代理
-// ============
 
 type DirectConnectConfig struct {
 	Enabled    bool   `yaml:"enabled"`
@@ -37,39 +32,35 @@ type DirectConnectConfig struct {
 	CertFile   string `yaml:"cert_file"`
 	KeyFile    string `yaml:"key_file"`
 
-	// 连接池
 	MaxConns    int    `yaml:"max_conns"`
 	MaxPerHost  int    `yaml:"max_per_host"`
-	MaxLifetime string `yaml:"max_lifetime"` // YAML 里用字符串 "30m"，加载时解析
+	MaxLifetime string `yaml:"max_lifetime"`
 	MaxIdle     string `yaml:"max_idle"`
 
-	// 清理
 	JanitorInterval string `yaml:"janitor_interval"`
 
-	// 超时
 	DialTimeout         string `yaml:"dial_timeout"`
 	TLSHandshakeTimeout string `yaml:"tls_handshake_timeout"`
 	RequestReadTimeout  string `yaml:"request_read_timeout"`
 	WriteTimeout        string `yaml:"write_timeout"`
 	ReadTimeout         string `yaml:"read_timeout"`
 
-	// 帧限制
 	MaxPayloadSize  int `yaml:"max_payload_size"`
 	MaxResponseSize int `yaml:"max_response_size"`
 }
+
 type OutputConfig struct {
-	MaxSize         int  `yaml:"max_size"`          // Pull 队列最大容量
-	SenderEnable    bool `yaml:"sender_enable"`     // 是否启用 Sender 转发（默认 true）
-	SenderWorkers   int  `yaml:"sender_workers"`    // Sender Worker 并发数（默认 4）
-	SenderQueueSize int  `yaml:"sender_queue_size"` // 每个 Worker 队列容量（默认 1024）
+	MaxSize         int  `yaml:"max_size"`
+	SenderEnable    bool `yaml:"sender_enable"`
+	SenderWorkers   int  `yaml:"sender_workers"`
+	SenderQueueSize int  `yaml:"sender_queue_size"`
 }
+
 type GRPCConfig struct {
 	ListenAddr string `yaml:"listen_addr"`
 	RateLimit  int    `yaml:"rate_limit"`
 	BucketSize int    `yaml:"bucket_size"`
 }
-
-// RouterConfig Router 路由配置
 
 type DispatchConfig struct {
 	Enabled                bool `yaml:"enabled"`
@@ -82,19 +73,12 @@ type DispatchConfig struct {
 	HealthCheckIntervalSec int  `yaml:"health_check_interval_sec"`
 }
 
-// FingerprintConfig 指纹匹配配置
 type FingerprintConfig struct {
-	DBPath string `yaml:"db_path"`
-	// 预设模式，不填则逐维度自定义
-	// "strict" = 全部 block（等同于原行为）
-	// "standard" = uuid/os block + ip/port/protocol audit（推荐）
-	// "relaxed" = uuid block + 其余全部 audit
-	// 留空或 "custom" = 用下面 Dimensions 逐项配置
+	DBPath     string            `yaml:"db_path"`
 	MatchMode  string            `yaml:"match_mode"`
-	Dimensions []DimensionPolicy `yaml:"dimensions"` // 自定义逐维度策略
+	Dimensions []DimensionPolicy `yaml:"dimensions"`
 }
 
-// 标准预设表
 var presetModes = map[string]map[string]string{
 	"strict": {
 		"os": "block", "ip": "block", "port": "block", "protocol": "block",
@@ -107,11 +91,11 @@ var presetModes = map[string]map[string]string{
 	},
 }
 
-// DimensionPolicy 单个维度的匹配策略
 type DimensionPolicy struct {
-	Name   string `yaml:"name"`   // os | ip | port | protocol
-	Action string `yaml:"action"` // block | audit | ignore
+	Name   string `yaml:"name"`
+	Action string `yaml:"action"`
 }
+
 type PortraitConfig struct {
 	Enable       bool   `yaml:"enable"`
 	DBPath       string `yaml:"db_path"`
@@ -128,10 +112,6 @@ type TLSConfig struct {
 	CAFile            string `yaml:"ca_file"`
 	RequireClientAuth bool   `yaml:"require_client_auth"`
 }
-
-// ============================================================
-// ClientConfig 客户端配置
-// ============================================================
 
 type ClientConfig struct {
 	Redirect  RedirectConfig  `yaml:"redirect"`
@@ -188,11 +168,11 @@ func DefaultServerConfig() *ServerConfig {
 		},
 		Router: RouterConfig{
 			Enabled:           true,
-			R2Config:          "configs/router_rules.yaml", // 默认配置文件路径
-			Rules:             nil,                         // 规则通过文件加载
+			R2Config:          "configs/router_rules.yaml",
+			Rules:             nil,
 			Consumers:         4,
 			QueueSize:         4096,
-			OperationRiskFile: "", // 旧的硬编码方式，留空表示使用 R2Config
+			OperationRiskFile: "",
 		},
 		Dispatch: DispatchConfig{
 			Enabled:                true,
@@ -219,9 +199,7 @@ func DefaultServerConfig() *ServerConfig {
 			SenderWorkers:   4,
 			SenderQueueSize: 1024,
 		},
-		Alert: AlertConfig{
-			// 空结构，无需设置
-		},
+		Alert: AlertConfig{},
 		TLS: TLSConfig{
 			Enabled:           false,
 			CertFile:          "",
@@ -244,8 +222,11 @@ func DefaultServerConfig() *ServerConfig {
 			RequestReadTimeout:  "60s",
 			WriteTimeout:        "10s",
 			ReadTimeout:         "10s",
-			MaxPayloadSize:      1 << 20,  // 1MB
-			MaxResponseSize:     10 << 20, // 10MB
+			MaxPayloadSize:      1 << 20,
+			MaxResponseSize:     10 << 20,
+		},
+		SecurityRuntime: SecurityRuntimeConfig{
+			Enabled: false,
 		},
 		WALDir: "./data/wal",
 	}
@@ -266,7 +247,6 @@ func DefaultClientConfig() *ClientConfig {
 	}
 }
 
-// ParseDuration 解析时间字符串，空字符串或解析失败返回默认值
 func ParseDuration(s string, defaultVal time.Duration) time.Duration {
 	if s == "" {
 		return defaultVal

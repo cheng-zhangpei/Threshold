@@ -5,7 +5,8 @@ import (
 	"Threshold/pkg/waiter"
 	"Threshold/server/router/router_v1"
 	"Threshold/server/router/router_v2"
-	"Threshold/server/tcp_listener"
+	"Threshold/server/security"
+	"Thres
 	"flag"
 	"fmt"
 	"io"
@@ -205,12 +206,24 @@ func main() {
 			MaxResponseSize: dc.MaxResponseSize,
 		}
 
+		// --- Security Runtime ---
+		var secRuntime security.Runtime
+		if cfg.SecurityRuntime.Enabled {
+			rt, rtErr := security.NewRuntime(cfg.SecurityRuntime.ToSecurityRuntimeConfig())
+			if rtErr != nil {
+				log.Fatalf("security runtime: %v", rtErr)
+			}
+			secRuntime = rt
+			log.Println("security runtime enabled")
+		}
+
 		tcpListener := tcplistener.New(
 			tcpCfg, fpTree, alertQueue,
 			tcplistener.Deps{
 				Router:   r2,
 				Engine:   engine,
 				Portrait: ps,
+				Runtime:  secRuntime,
 			},
 		)
 
@@ -316,6 +329,12 @@ func PrintServerConfig(cfg *config.ServerConfig) {
 		{"", ""},
 		{"Max Payload Size", fmtSize(dc.MaxPayloadSize)},
 		{"Max Response Size", fmtSize(dc.MaxResponseSize)},
+	})
+
+	// Security Runtime
+	printSection("Security Runtime", []kv{
+		{"Enabled", fmt.Sprintf("%v", cfg.SecurityRuntime.Enabled)},
+		{"Upstream Apps", fmt.Sprintf("%d", len(cfg.SecurityRuntime.Upstream.Apps))},
 	})
 
 	// WAL
