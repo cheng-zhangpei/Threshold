@@ -1,0 +1,4 @@
+/mnt/a/personal_project/Threshold/libthreshold/build/CMakeFiles/threshold.dir
+/mnt/a/personal_project/Threshold/libthreshold/build/CMakeFiles/test_client.dir
+/mnt/a/personal_project/Threshold/libthreshold/build/CMakeFiles/edit_cache.dir
+/mnt/a/personal_project/Threshold/libthreshold/build/CMakeFiles/rebuild_cache.dir
