@@ -23,6 +23,7 @@ type HTTPAdapter struct {
 	injector  *identity.Injector
 	whitelist *authz.Whitelist
 	scrubber  *filter.Scrubber
+	tokenMgr  *authz.TokenManager
 }
 
 func NewHTTPAdapter(
@@ -31,6 +32,7 @@ func NewHTTPAdapter(
 	injector *identity.Injector,
 	whitelist *authz.Whitelist,
 	scrubber *filter.Scrubber,
+	tokenMgr *authz.TokenManager,
 ) *HTTPAdapter {
 	return &HTTPAdapter{
 		router:    router,
@@ -38,6 +40,7 @@ func NewHTTPAdapter(
 		injector:  injector,
 		whitelist: whitelist,
 		scrubber:  scrubber,
+		tokenMgr:  tokenMgr,
 	}
 }
 
@@ -90,16 +93,21 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 
 	go func() {
 		defer wg.Done()
+		// 只要是跨应用，需要检查是否处于当前应用层的白名单中
 		if isCrossApp {
 			// 跨应用: from=sourceApp, to=destApp
-			allowed, _ := a.whitelist.Check(sourceApp.ID, destApp.ID, parsed.Path, parsed.Method)
+			allowed, tokenTTL := a.whitelist.Check(sourceApp.ID, destApp.ID, parsed.Path, parsed.Method)
+			if allowed && tokenTTL != "" {
+				// 白名单要求 Token 校验
+				allowed = a.validateCrossAppToken(parsed.Headers, sourceApp.ID, destApp.ID, parsed.Path, parsed.Method)
+			}
 			authzCh <- authzResult{allowed: allowed}
 		} else {
 			// 同应用: 默认允许
 			authzCh <- authzResult{allowed: true}
 		}
 	}()
-
+	// 并发对Header中的敏感数据进行过滤
 	go func() {
 		defer wg.Done()
 		filtered := a.scrubber.ScrubRequest(parsed.Headers, destApp.ID)
@@ -122,9 +130,7 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 
 	scrubRes := <-scrubCh
 	finalHeaders := a.injector.Inject(scrubRes.headers, destApp.ID)
-
 	fullReq := encodeHTTP(parsed.Method, parsed.RawURI, parsed.Host, finalHeaders, parsed.Body)
-
 	// ========================================================
 	// Phase 3: 转发到目标应用后端
 	// ========================================================
@@ -132,15 +138,26 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 	if err != nil {
 		return &ForwardResponse{Err: err}
 	}
-
 	// ========================================================
 	// Phase 4: 响应过滤
 	// ========================================================
 	respHeaders, respBody := splitHTTPResponse(resp)
 	scrubbedRespHeaders := a.scrubber.ScrubResponse(respHeaders, destApp.ID)
 	fullResp := encodeHTTPResponse(resp, scrubbedRespHeaders, respBody)
-
 	return &ForwardResponse{Payload: fullResp}
+}
+
+// validateCrossAppToken 从 Header 中提取跨应用 Token 并校验
+func (a *HTTPAdapter) validateCrossAppToken(headers map[string]string, from, to, reqPath, method string) bool {
+	if a.tokenMgr == nil {
+		return false
+	}
+	token := headers["X-Cross-App-Token"]
+	if token == "" {
+		return false
+	}
+	ok, _ := a.tokenMgr.Validate(token, from, to, reqPath, method)
+	return ok
 }
 
 func (a *HTTPAdapter) forward(appID string, data []byte) ([]byte, error) {
@@ -153,23 +170,18 @@ func (a *HTTPAdapter) forward(appID string, data []byte) ([]byte, error) {
 		conn.Close()
 		return nil, fmt.Errorf("write to %s: %w", backend, err)
 	}
-
 	if tc, ok := conn.(*net.TCPConn); ok {
 		tc.CloseWrite()
 	}
-
 	resp, err := io.ReadAll(io.LimitReader(conn, 10<<20+1))
 	if err != nil && len(resp) == 0 {
 		conn.Close()
 		return nil, fmt.Errorf("read from %s: %w", backend, err)
 	}
-
 	conn.Close()
-
 	if len(resp) > 10<<20 {
 		return nil, fmt.Errorf("response too large: %d bytes", len(resp))
 	}
-
 	return resp, nil
 }
 

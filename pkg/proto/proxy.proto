@@ -60,6 +60,11 @@ service SecurityProxy {
     rpc LoginAdmin(LoginAdminRequest) returns (LoginAdminResponse);
     rpc InitAdmin(InitAdminRequest) returns (InitAdminResponse);
 
+    // ReloadSecurityRuntime
+    // 动态重载 Security Runtime 配置（上游路由、白名单、字段过滤等）
+    // 配置从文件加载，变更后连接池重新初始化
+    rpc ReloadSecurityRuntime(ReloadSecurityRuntimeRequest) returns (ReloadSecurityRuntimeResponse);
+
 }
 
 // ============================================================
@@ -256,3 +261,20 @@ message LoginAdminResponse {
   int64 expires_at = 4;
 }
 
+
+// ============================================================
+// Security Runtime 动态配置
+// ============================================================
+
+message ReloadSecurityRuntimeRequest {
+    // config_path 配置文件路径（YAML）
+    // 为空时服务端使用启动时的默认配置路径
+    string config_path = 1;
+}
+
+message ReloadSecurityRuntimeResponse {
+    bool success = 1;
+    string reason = 2;
+    // reloaded_at 重载完成的时间戳（Unix 毫秒）
+    int64 reloaded_at = 3;
+}

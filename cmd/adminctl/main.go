@@ -46,6 +46,8 @@ func main() {
 		cmdUnregister(originalArgs[2:])
 	case "list":
 		cmdList(originalArgs[2:])
+	case "reload":
+		cmdReload(originalArgs[2:])
 	case "ca":
 		cmdCA(originalArgs[2:])
 	case "cert":
@@ -69,6 +71,7 @@ Commands:
   register     Register a device to fingerprint tree
   unregister   Remove a device from fingerprint tree
   list         List all registered devices
+  reload       Hot-reload security runtime configuration
   ca init      Initialize Certificate Authority
   cert issue   Issue a TLS certificate
 
@@ -80,6 +83,7 @@ Examples:
   adminctl login -server 127.0.0.1:50051 -user admin -pass mypassword -ttl 24h
   adminctl register -server 127.0.0.1:50051 -uuid my-device -os linux
   adminctl list -server 127.0.0.1:50051
+  adminctl reload -server 127.0.0.1:50051 [-config /path/to/config.yaml]
   adminctl logout`)
 }
 
@@ -417,6 +421,37 @@ func cmdList(args []string) {
 		fmt.Printf("%-40s %-10s %-15s\n", d.DeviceUuid, d.OsType, d.Ip)
 	}
 	fmt.Printf("\nTotal: %d device(s)\n", len(resp.Devices))
+}
+
+// ============================================================
+// reload — 热加载安全运行时配置
+// ============================================================
+
+func cmdReload(args []string) {
+	fs := flag.NewFlagSet("reload", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	cfgPath := fs.String("config", "", "config file path (empty = server default)")
+	fs.Parse(args)
+
+	client, conn := connect(*server)
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	resp, err := client.ReloadSecurityRuntime(ctx, &pb.ReloadSecurityRuntimeRequest{
+		ConfigPath: *cfgPath,
+	})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	if resp.Success {
+		ts := time.UnixMilli(resp.ReloadedAt).Format("2006-01-02 15:04:05")
+		fmt.Printf("Security runtime reloaded successfully at %s\n", ts)
+	} else {
+		fmt.Fprintf(os.Stderr, "Reload failed: %s\n", resp.Reason)
+		os.Exit(1)
+	}
 }
 
 // ============================================================

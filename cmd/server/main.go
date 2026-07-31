@@ -6,7 +6,7 @@ import (
 	"Threshold/server/router/router_v1"
 	"Threshold/server/router/router_v2"
 	"Threshold/server/security"
-	"Thres
+	tcplistener "Threshold/server/tcp_listener"
 	"flag"
 	"fmt"
 	"io"
@@ -157,8 +157,18 @@ func main() {
 		log.Println("gRPC server: no TLS (dev mode)")
 	}
 
-	// --- gRPC Server ---
-	grpcServer, err := servergrpc.New(cfg, fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, store, grpcCreds)
+	// --- Security Runtime (created early for gRPC + tcp_listener) ---
+	var secRuntime security.Runtime
+	if cfg.SecurityRuntime.Enabled {
+		rt, rtErr := security.NewRuntime(cfg.SecurityRuntime.ToSecurityRuntimeConfig())
+		if rtErr != nil {
+			log.Fatalf("security runtime: %v", rtErr)
+		}
+		secRuntime = rt
+		log.Println("security runtime enabled")
+	}
+
+	grpcServer, err := servergrpc.New(cfg, fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, store, grpcCreds, secRuntime, cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "grpc server: %v\n", err)
 		os.Exit(1)
@@ -204,17 +214,6 @@ func main() {
 			// 帧限制
 			MaxPayloadSize:  dc.MaxPayloadSize,
 			MaxResponseSize: dc.MaxResponseSize,
-		}
-
-		// --- Security Runtime ---
-		var secRuntime security.Runtime
-		if cfg.SecurityRuntime.Enabled {
-			rt, rtErr := security.NewRuntime(cfg.SecurityRuntime.ToSecurityRuntimeConfig())
-			if rtErr != nil {
-				log.Fatalf("security runtime: %v", rtErr)
-			}
-			secRuntime = rt
-			log.Println("security runtime enabled")
 		}
 
 		tcpListener := tcplistener.New(

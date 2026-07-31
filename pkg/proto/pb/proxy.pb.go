@@ -1167,6 +1167,113 @@ func (x *LoginAdminResponse) GetExpiresAt() int64 {
 	return 0
 }
 
+type ReloadSecurityRuntimeRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// config_path 配置文件路径（YAML）
+	// 为空时服务端使用启动时的默认配置路径
+	ConfigPath    string `protobuf:"bytes,1,opt,name=config_path,json=configPath,proto3" json:"config_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReloadSecurityRuntimeRequest) Reset() {
+	*x = ReloadSecurityRuntimeRequest{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReloadSecurityRuntimeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReloadSecurityRuntimeRequest) ProtoMessage() {}
+
+func (x *ReloadSecurityRuntimeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReloadSecurityRuntimeRequest.ProtoReflect.Descriptor instead.
+func (*ReloadSecurityRuntimeRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ReloadSecurityRuntimeRequest) GetConfigPath() string {
+	if x != nil {
+		return x.ConfigPath
+	}
+	return ""
+}
+
+type ReloadSecurityRuntimeResponse struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Success bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	Reason  string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	// reloaded_at 重载完成的时间戳（Unix 毫秒）
+	ReloadedAt    int64 `protobuf:"varint,3,opt,name=reloaded_at,json=reloadedAt,proto3" json:"reloaded_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReloadSecurityRuntimeResponse) Reset() {
+	*x = ReloadSecurityRuntimeResponse{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReloadSecurityRuntimeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReloadSecurityRuntimeResponse) ProtoMessage() {}
+
+func (x *ReloadSecurityRuntimeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReloadSecurityRuntimeResponse.ProtoReflect.Descriptor instead.
+func (*ReloadSecurityRuntimeResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ReloadSecurityRuntimeResponse) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *ReloadSecurityRuntimeResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *ReloadSecurityRuntimeResponse) GetReloadedAt() int64 {
+	if x != nil {
+		return x.ReloadedAt
+	}
+	return 0
+}
+
 var File_pkg_proto_proxy_proto protoreflect.FileDescriptor
 
 const file_pkg_proto_proxy_proto_rawDesc = "" +
@@ -1253,12 +1360,20 @@ const file_pkg_proto_proxy_proto_rawDesc = "" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\x03R\texpiresAt*@\n" +
+	"expires_at\x18\x04 \x01(\x03R\texpiresAt\"?\n" +
+	"\x1cReloadSecurityRuntimeRequest\x12\x1f\n" +
+	"\vconfig_path\x18\x01 \x01(\tR\n" +
+	"configPath\"r\n" +
+	"\x1dReloadSecurityRuntimeResponse\x12\x18\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1f\n" +
+	"\vreloaded_at\x18\x03 \x01(\x03R\n" +
+	"reloadedAt*@\n" +
 	"\x06Status\x12\x06\n" +
 	"\x02OK\x10\x00\x12\v\n" +
 	"\aBLOCKED\x10\x01\x12\x0f\n" +
 	"\vBLACKLISTED\x10\x02\x12\x10\n" +
-	"\fRATE_LIMITED\x10\x032\xb9\x05\n" +
+	"\fRATE_LIMITED\x10\x032\x9d\x06\n" +
 	"\rSecurityProxy\x12<\n" +
 	"\vProxyStream\x12\x13.proxy.ProxyRequest\x1a\x14.proxy.ProxyResponse(\x010\x01\x12B\n" +
 	"\x13EstablishConnection\x12\x15.proxy.ConnectionInit\x1a\x14.proxy.ConnectionAck\x12:\n" +
@@ -1270,7 +1385,8 @@ const file_pkg_proto_proxy_proto_rawDesc = "" +
 	"\vListDevices\x12\x19.proxy.ListDevicesRequest\x1a\x1a.proxy.ListDevicesResponse\x12A\n" +
 	"\n" +
 	"LoginAdmin\x12\x18.proxy.LoginAdminRequest\x1a\x19.proxy.LoginAdminResponse\x12>\n" +
-	"\tInitAdmin\x12\x17.proxy.InitAdminRequest\x1a\x18.proxy.InitAdminResponseB\x18Z\x16Threshold/pkg/proto/pbb\x06proto3"
+	"\tInitAdmin\x12\x17.proxy.InitAdminRequest\x1a\x18.proxy.InitAdminResponse\x12b\n" +
+	"\x15ReloadSecurityRuntime\x12#.proxy.ReloadSecurityRuntimeRequest\x1a$.proxy.ReloadSecurityRuntimeResponseB\x18Z\x16Threshold/pkg/proto/pbb\x06proto3"
 
 var (
 	file_pkg_proto_proxy_proto_rawDescOnce sync.Once
@@ -1285,58 +1401,62 @@ func file_pkg_proto_proxy_proto_rawDescGZIP() []byte {
 }
 
 var file_pkg_proto_proxy_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_pkg_proto_proxy_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_pkg_proto_proxy_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_pkg_proto_proxy_proto_goTypes = []any{
-	(Status)(0),                      // 0: proxy.Status
-	(*ProxyRequest)(nil),             // 1: proxy.ProxyRequest
-	(*ProxyResponse)(nil),            // 2: proxy.ProxyResponse
-	(*ConnectionInit)(nil),           // 3: proxy.ConnectionInit
-	(*ConnectionAck)(nil),            // 4: proxy.ConnectionAck
-	(*ConnectionClose)(nil),          // 5: proxy.ConnectionClose
-	(*CloseAck)(nil),                 // 6: proxy.CloseAck
-	(*RegisterDeviceRequest)(nil),    // 7: proxy.RegisterDeviceRequest
-	(*RegisterDeviceResponse)(nil),   // 8: proxy.RegisterDeviceResponse
-	(*UnregisterDeviceRequest)(nil),  // 9: proxy.UnregisterDeviceRequest
-	(*UnregisterDeviceResponse)(nil), // 10: proxy.UnregisterDeviceResponse
-	(*ListDevicesRequest)(nil),       // 11: proxy.ListDevicesRequest
-	(*DeviceInfo)(nil),               // 12: proxy.DeviceInfo
-	(*ListDevicesResponse)(nil),      // 13: proxy.ListDevicesResponse
-	(*InitAdminRequest)(nil),         // 14: proxy.InitAdminRequest
-	(*InitAdminResponse)(nil),        // 15: proxy.InitAdminResponse
-	(*LoginAdminRequest)(nil),        // 16: proxy.LoginAdminRequest
-	(*LoginAdminResponse)(nil),       // 17: proxy.LoginAdminResponse
-	nil,                              // 18: proxy.ProxyRequest.MetadataEntry
-	(*PullRequest)(nil),              // 19: proxy.PullRequest
-	(*NotifyRequest)(nil),            // 20: proxy.NotifyRequest
-	(*ApprovedMessage)(nil),          // 21: proxy.ApprovedMessage
-	(*NotifyEvent)(nil),              // 22: proxy.NotifyEvent
+	(Status)(0),                           // 0: proxy.Status
+	(*ProxyRequest)(nil),                  // 1: proxy.ProxyRequest
+	(*ProxyResponse)(nil),                 // 2: proxy.ProxyResponse
+	(*ConnectionInit)(nil),                // 3: proxy.ConnectionInit
+	(*ConnectionAck)(nil),                 // 4: proxy.ConnectionAck
+	(*ConnectionClose)(nil),               // 5: proxy.ConnectionClose
+	(*CloseAck)(nil),                      // 6: proxy.CloseAck
+	(*RegisterDeviceRequest)(nil),         // 7: proxy.RegisterDeviceRequest
+	(*RegisterDeviceResponse)(nil),        // 8: proxy.RegisterDeviceResponse
+	(*UnregisterDeviceRequest)(nil),       // 9: proxy.UnregisterDeviceRequest
+	(*UnregisterDeviceResponse)(nil),      // 10: proxy.UnregisterDeviceResponse
+	(*ListDevicesRequest)(nil),            // 11: proxy.ListDevicesRequest
+	(*DeviceInfo)(nil),                    // 12: proxy.DeviceInfo
+	(*ListDevicesResponse)(nil),           // 13: proxy.ListDevicesResponse
+	(*InitAdminRequest)(nil),              // 14: proxy.InitAdminRequest
+	(*InitAdminResponse)(nil),             // 15: proxy.InitAdminResponse
+	(*LoginAdminRequest)(nil),             // 16: proxy.LoginAdminRequest
+	(*LoginAdminResponse)(nil),            // 17: proxy.LoginAdminResponse
+	(*ReloadSecurityRuntimeRequest)(nil),  // 18: proxy.ReloadSecurityRuntimeRequest
+	(*ReloadSecurityRuntimeResponse)(nil), // 19: proxy.ReloadSecurityRuntimeResponse
+	nil,                                   // 20: proxy.ProxyRequest.MetadataEntry
+	(*PullRequest)(nil),                   // 21: proxy.PullRequest
+	(*NotifyRequest)(nil),                 // 22: proxy.NotifyRequest
+	(*ApprovedMessage)(nil),               // 23: proxy.ApprovedMessage
+	(*NotifyEvent)(nil),                   // 24: proxy.NotifyEvent
 }
 var file_pkg_proto_proxy_proto_depIdxs = []int32{
-	18, // 0: proxy.ProxyRequest.metadata:type_name -> proxy.ProxyRequest.MetadataEntry
+	20, // 0: proxy.ProxyRequest.metadata:type_name -> proxy.ProxyRequest.MetadataEntry
 	0,  // 1: proxy.ProxyResponse.status:type_name -> proxy.Status
 	12, // 2: proxy.ListDevicesResponse.devices:type_name -> proxy.DeviceInfo
 	1,  // 3: proxy.SecurityProxy.ProxyStream:input_type -> proxy.ProxyRequest
 	3,  // 4: proxy.SecurityProxy.EstablishConnection:input_type -> proxy.ConnectionInit
 	5,  // 5: proxy.SecurityProxy.CloseConnection:input_type -> proxy.ConnectionClose
-	19, // 6: proxy.SecurityProxy.PullApproved:input_type -> proxy.PullRequest
-	20, // 7: proxy.SecurityProxy.SubscribeNotify:input_type -> proxy.NotifyRequest
+	21, // 6: proxy.SecurityProxy.PullApproved:input_type -> proxy.PullRequest
+	22, // 7: proxy.SecurityProxy.SubscribeNotify:input_type -> proxy.NotifyRequest
 	7,  // 8: proxy.SecurityProxy.RegisterDevice:input_type -> proxy.RegisterDeviceRequest
 	9,  // 9: proxy.SecurityProxy.UnregisterDevice:input_type -> proxy.UnregisterDeviceRequest
 	11, // 10: proxy.SecurityProxy.ListDevices:input_type -> proxy.ListDevicesRequest
 	16, // 11: proxy.SecurityProxy.LoginAdmin:input_type -> proxy.LoginAdminRequest
 	14, // 12: proxy.SecurityProxy.InitAdmin:input_type -> proxy.InitAdminRequest
-	2,  // 13: proxy.SecurityProxy.ProxyStream:output_type -> proxy.ProxyResponse
-	4,  // 14: proxy.SecurityProxy.EstablishConnection:output_type -> proxy.ConnectionAck
-	6,  // 15: proxy.SecurityProxy.CloseConnection:output_type -> proxy.CloseAck
-	21, // 16: proxy.SecurityProxy.PullApproved:output_type -> proxy.ApprovedMessage
-	22, // 17: proxy.SecurityProxy.SubscribeNotify:output_type -> proxy.NotifyEvent
-	8,  // 18: proxy.SecurityProxy.RegisterDevice:output_type -> proxy.RegisterDeviceResponse
-	10, // 19: proxy.SecurityProxy.UnregisterDevice:output_type -> proxy.UnregisterDeviceResponse
-	13, // 20: proxy.SecurityProxy.ListDevices:output_type -> proxy.ListDevicesResponse
-	17, // 21: proxy.SecurityProxy.LoginAdmin:output_type -> proxy.LoginAdminResponse
-	15, // 22: proxy.SecurityProxy.InitAdmin:output_type -> proxy.InitAdminResponse
-	13, // [13:23] is the sub-list for method output_type
-	3,  // [3:13] is the sub-list for method input_type
+	18, // 13: proxy.SecurityProxy.ReloadSecurityRuntime:input_type -> proxy.ReloadSecurityRuntimeRequest
+	2,  // 14: proxy.SecurityProxy.ProxyStream:output_type -> proxy.ProxyResponse
+	4,  // 15: proxy.SecurityProxy.EstablishConnection:output_type -> proxy.ConnectionAck
+	6,  // 16: proxy.SecurityProxy.CloseConnection:output_type -> proxy.CloseAck
+	23, // 17: proxy.SecurityProxy.PullApproved:output_type -> proxy.ApprovedMessage
+	24, // 18: proxy.SecurityProxy.SubscribeNotify:output_type -> proxy.NotifyEvent
+	8,  // 19: proxy.SecurityProxy.RegisterDevice:output_type -> proxy.RegisterDeviceResponse
+	10, // 20: proxy.SecurityProxy.UnregisterDevice:output_type -> proxy.UnregisterDeviceResponse
+	13, // 21: proxy.SecurityProxy.ListDevices:output_type -> proxy.ListDevicesResponse
+	17, // 22: proxy.SecurityProxy.LoginAdmin:output_type -> proxy.LoginAdminResponse
+	15, // 23: proxy.SecurityProxy.InitAdmin:output_type -> proxy.InitAdminResponse
+	19, // 24: proxy.SecurityProxy.ReloadSecurityRuntime:output_type -> proxy.ReloadSecurityRuntimeResponse
+	14, // [14:25] is the sub-list for method output_type
+	3,  // [3:14] is the sub-list for method input_type
 	3,  // [3:3] is the sub-list for extension type_name
 	3,  // [3:3] is the sub-list for extension extendee
 	0,  // [0:3] is the sub-list for field type_name
@@ -1355,7 +1475,7 @@ func file_pkg_proto_proxy_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_proto_proxy_proto_rawDesc), len(file_pkg_proto_proxy_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   18,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -54,9 +54,11 @@ func (s *Scrubber) ScrubRequest(headers map[string]string, appID string) map[str
 
 	result := make(map[string]string, len(headers))
 	for k, v := range headers {
+		// 包含敏感字段直接跳过
 		if contains(cfg.StripHeaders, k) {
 			continue
 		}
+		// 只要有cookie一定要drop掉，缓存target的cookie域
 		if strings.EqualFold(k, "Cookie") {
 			v = stripCookies(v, cfg.StripCookies)
 			if v == "" {
@@ -65,7 +67,6 @@ func (s *Scrubber) ScrubRequest(headers map[string]string, appID string) map[str
 		}
 		result[k] = v
 	}
-
 	return result
 }
 

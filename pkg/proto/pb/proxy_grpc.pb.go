@@ -19,16 +19,17 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SecurityProxy_ProxyStream_FullMethodName         = "/proxy.SecurityProxy/ProxyStream"
-	SecurityProxy_EstablishConnection_FullMethodName = "/proxy.SecurityProxy/EstablishConnection"
-	SecurityProxy_CloseConnection_FullMethodName     = "/proxy.SecurityProxy/CloseConnection"
-	SecurityProxy_PullApproved_FullMethodName        = "/proxy.SecurityProxy/PullApproved"
-	SecurityProxy_SubscribeNotify_FullMethodName     = "/proxy.SecurityProxy/SubscribeNotify"
-	SecurityProxy_RegisterDevice_FullMethodName      = "/proxy.SecurityProxy/RegisterDevice"
-	SecurityProxy_UnregisterDevice_FullMethodName    = "/proxy.SecurityProxy/UnregisterDevice"
-	SecurityProxy_ListDevices_FullMethodName         = "/proxy.SecurityProxy/ListDevices"
-	SecurityProxy_LoginAdmin_FullMethodName          = "/proxy.SecurityProxy/LoginAdmin"
-	SecurityProxy_InitAdmin_FullMethodName           = "/proxy.SecurityProxy/InitAdmin"
+	SecurityProxy_ProxyStream_FullMethodName           = "/proxy.SecurityProxy/ProxyStream"
+	SecurityProxy_EstablishConnection_FullMethodName   = "/proxy.SecurityProxy/EstablishConnection"
+	SecurityProxy_CloseConnection_FullMethodName       = "/proxy.SecurityProxy/CloseConnection"
+	SecurityProxy_PullApproved_FullMethodName          = "/proxy.SecurityProxy/PullApproved"
+	SecurityProxy_SubscribeNotify_FullMethodName       = "/proxy.SecurityProxy/SubscribeNotify"
+	SecurityProxy_RegisterDevice_FullMethodName        = "/proxy.SecurityProxy/RegisterDevice"
+	SecurityProxy_UnregisterDevice_FullMethodName      = "/proxy.SecurityProxy/UnregisterDevice"
+	SecurityProxy_ListDevices_FullMethodName           = "/proxy.SecurityProxy/ListDevices"
+	SecurityProxy_LoginAdmin_FullMethodName            = "/proxy.SecurityProxy/LoginAdmin"
+	SecurityProxy_InitAdmin_FullMethodName             = "/proxy.SecurityProxy/InitAdmin"
+	SecurityProxy_ReloadSecurityRuntime_FullMethodName = "/proxy.SecurityProxy/ReloadSecurityRuntime"
 )
 
 // SecurityProxyClient is the client API for SecurityProxy service.
@@ -83,6 +84,10 @@ type SecurityProxyClient interface {
 	ListDevices(ctx context.Context, in *ListDevicesRequest, opts ...grpc.CallOption) (*ListDevicesResponse, error)
 	LoginAdmin(ctx context.Context, in *LoginAdminRequest, opts ...grpc.CallOption) (*LoginAdminResponse, error)
 	InitAdmin(ctx context.Context, in *InitAdminRequest, opts ...grpc.CallOption) (*InitAdminResponse, error)
+	// ReloadSecurityRuntime
+	// 动态重载 Security Runtime 配置（上游路由、白名单、字段过滤等）
+	// 配置从文件加载，变更后连接池重新初始化
+	ReloadSecurityRuntime(ctx context.Context, in *ReloadSecurityRuntimeRequest, opts ...grpc.CallOption) (*ReloadSecurityRuntimeResponse, error)
 }
 
 type securityProxyClient struct {
@@ -208,6 +213,16 @@ func (c *securityProxyClient) InitAdmin(ctx context.Context, in *InitAdminReques
 	return out, nil
 }
 
+func (c *securityProxyClient) ReloadSecurityRuntime(ctx context.Context, in *ReloadSecurityRuntimeRequest, opts ...grpc.CallOption) (*ReloadSecurityRuntimeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReloadSecurityRuntimeResponse)
+	err := c.cc.Invoke(ctx, SecurityProxy_ReloadSecurityRuntime_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SecurityProxyServer is the server API for SecurityProxy service.
 // All implementations must embed UnimplementedSecurityProxyServer
 // for forward compatibility.
@@ -260,6 +275,10 @@ type SecurityProxyServer interface {
 	ListDevices(context.Context, *ListDevicesRequest) (*ListDevicesResponse, error)
 	LoginAdmin(context.Context, *LoginAdminRequest) (*LoginAdminResponse, error)
 	InitAdmin(context.Context, *InitAdminRequest) (*InitAdminResponse, error)
+	// ReloadSecurityRuntime
+	// 动态重载 Security Runtime 配置（上游路由、白名单、字段过滤等）
+	// 配置从文件加载，变更后连接池重新初始化
+	ReloadSecurityRuntime(context.Context, *ReloadSecurityRuntimeRequest) (*ReloadSecurityRuntimeResponse, error)
 	mustEmbedUnimplementedSecurityProxyServer()
 }
 
@@ -299,6 +318,9 @@ func (UnimplementedSecurityProxyServer) LoginAdmin(context.Context, *LoginAdminR
 }
 func (UnimplementedSecurityProxyServer) InitAdmin(context.Context, *InitAdminRequest) (*InitAdminResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method InitAdmin not implemented")
+}
+func (UnimplementedSecurityProxyServer) ReloadSecurityRuntime(context.Context, *ReloadSecurityRuntimeRequest) (*ReloadSecurityRuntimeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReloadSecurityRuntime not implemented")
 }
 func (UnimplementedSecurityProxyServer) mustEmbedUnimplementedSecurityProxyServer() {}
 func (UnimplementedSecurityProxyServer) testEmbeddedByValue()                       {}
@@ -472,6 +494,24 @@ func _SecurityProxy_InitAdmin_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SecurityProxy_ReloadSecurityRuntime_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReloadSecurityRuntimeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecurityProxyServer).ReloadSecurityRuntime(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecurityProxy_ReloadSecurityRuntime_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecurityProxyServer).ReloadSecurityRuntime(ctx, req.(*ReloadSecurityRuntimeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SecurityProxy_ServiceDesc is the grpc.ServiceDesc for SecurityProxy service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -506,6 +546,10 @@ var SecurityProxy_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "InitAdmin",
 			Handler:    _SecurityProxy_InitAdmin_Handler,
+		},
+		{
+			MethodName: "ReloadSecurityRuntime",
+			Handler:    _SecurityProxy_ReloadSecurityRuntime_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

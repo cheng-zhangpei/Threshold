@@ -20,6 +20,7 @@ type CrossAppRule struct {
 type AuthzConfig struct {
 	DefaultPolicy string         `yaml:"default_policy"` // "deny" 或 "allow"
 	Whitelist     []CrossAppRule `yaml:"whitelist"`
+	TokenSecret   string         `yaml:"token_secret"` // HMAC-SHA256 密钥
 }
 
 type Whitelist struct {

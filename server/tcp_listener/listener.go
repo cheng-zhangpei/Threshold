@@ -387,6 +387,10 @@ func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 	}
 }
 
+// SetRuntime 动态更新安全运行时（热加载时由外部调用）
+func (l *Listener) SetRuntime(rt security.Runtime) {
+	l.runtime = rt
+}
 func (l *Listener) Close() {
 	l.closeOnce.Do(func() {
 		close(l.closeCh)

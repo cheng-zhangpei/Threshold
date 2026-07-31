@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,9 @@ import (
 	"Threshold/server/fingerprint"
 	"Threshold/server/output"
 	"Threshold/server/portrait"
+
+	"Threshold/pkg/config"
+	"Threshold/server/security"
 
 	pb "Threshold/pkg/proto/pb"
 )
@@ -45,6 +49,9 @@ type Handler struct {
 
 	AdminStore *admin.Store
 	TokenStore *token.Store
+
+	runtime security.Runtime
+	cfgPath string
 }
 
 func NewHandler(
@@ -59,6 +66,8 @@ func NewHandler(
 	dm *dispatch.DispatchManager,
 	AdminStore *admin.Store,
 	TokenStore *token.Store,
+	rt security.Runtime,
+	cfgPath string,
 ) *Handler {
 	//NewWaiter()
 	return &Handler{
@@ -74,6 +83,8 @@ func NewHandler(
 		dm:          dm,
 		AdminStore:  AdminStore,
 		TokenStore:  TokenStore,
+		runtime:     rt,
+		cfgPath:     cfgPath,
 	}
 }
 
@@ -515,4 +526,59 @@ func (h *Handler) ListDevices(ctx context.Context, req *pb.ListDevicesRequest) (
 	devices := h.fpTree.ListDevices(int(req.GetLimit()))
 	log.Printf("[ADMIN] list devices: count=%d limit=%d", len(devices), req.GetLimit())
 	return &pb.ListDevicesResponse{Devices: devices}, nil
+}
+
+// ===========================================================
+// ============================================================
+// ReloadSecurityRuntime: 动态重载安全运行时配置
+// ============================================================
+func (h *Handler) ReloadSecurityRuntime(ctx context.Context, req *pb.ReloadSecurityRuntimeRequest) (*pb.ReloadSecurityRuntimeResponse, error) {
+	if h.runtime == nil {
+		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: "security runtime not enabled"}, nil
+	}
+
+	cfgPath := req.ConfigPath
+	if cfgPath == "" {
+		cfgPath = h.cfgPath
+	}
+	if cfgPath == "" {
+		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: "no config path"}, nil
+	}
+
+	cfg, err := config.LoadServerConfig(cfgPath)
+	if err != nil {
+		log.Printf("[RELOAD] load config %s: %v", cfgPath, err)
+		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: fmt.Sprintf("load config: %v", err)}, nil
+	}
+
+	rtCfg := cfg.SecurityRuntime.ToSecurityRuntimeConfig()
+	if err := h.runtime.Reload(rtCfg); err != nil {
+		log.Printf("[RELOAD] runtime reload: %v", err)
+		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: fmt.Sprintf("reload: %v", err)}, nil
+	}
+
+	now := time.Now().UnixMilli()
+	logReloadConfig(cfgPath, &cfg.SecurityRuntime)
+	return &pb.ReloadSecurityRuntimeResponse{Success: true, ReloadedAt: now}, nil
+}
+
+func logReloadConfig(cfgPath string, sr *config.SecurityRuntimeConfig) {
+	log.Printf("[RELOAD] ===== security runtime reloaded from %s =====", cfgPath)
+	log.Printf("[RELOAD]   Upstream Apps: %d", len(sr.Upstream.Apps))
+	for _, app := range sr.Upstream.Apps {
+		log.Printf("[RELOAD]     - %s: domains=%v paths=%v backends=%v subnet=%s",
+			app.ID, app.Domains, app.Paths, app.Backends, app.Subnet)
+	}
+	log.Printf("[RELOAD]   Cross-App Policy: %s, Whitelist: %d rules",
+		sr.CrossApp.DefaultPolicy, len(sr.CrossApp.Whitelist))
+	for _, r := range sr.CrossApp.Whitelist {
+		log.Printf("[RELOAD]     - %s -> %s  %s %s", r.From, r.To, r.Method, strings.Join(r.Paths, ","))
+	}
+	log.Printf("[RELOAD]   Field Filters: %d apps", len(sr.FieldFilter))
+	for _, f := range sr.FieldFilter {
+		log.Printf("[RELOAD]     - %s: strip_headers=%v strip_cookies=%v cookie_domain=%s",
+			f.App, f.StripHeaders, f.StripCookies, f.CookieDomain)
+	}
+	log.Printf("[RELOAD]   Identity Header: %s", sr.Identity.Header)
+	log.Printf("[RELOAD] ======================================================")
 }

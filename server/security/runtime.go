@@ -42,6 +42,7 @@ type ScrubResult struct {
 
 type Runtime interface {
 	Process(req *ForwardRequest) *ForwardResponse
+	Reload(cfg RuntimeConfig) error
 }
 
 type Adapter interface {
@@ -54,6 +55,7 @@ type defaultRuntime struct {
 	adapters         []Adapter
 	fallback         Adapter
 	upstreamRouter   *upstream.Router
+	poolManager      *upstream.PoolManager
 	crossAppAuthz    *authz.Whitelist
 	fieldScrubber    *filter.Scrubber
 	identityInjector *identity.Injector
@@ -78,14 +80,16 @@ func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
 	identityInjector := identity.NewInjector(cfg.Identity)
 	crossAppAuthz := authz.NewWhitelist(cfg.Authz)
 	fieldScrubber := filter.NewScrubber(cfg.Filter)
+	tokenManager := authz.NewTokenManager(cfg.Authz.TokenSecret)
 
-	httpAdapter := NewHTTPAdapter(upstreamRouter, poolManager, identityInjector, crossAppAuthz, fieldScrubber)
+	httpAdapter := NewHTTPAdapter(upstreamRouter, poolManager, identityInjector, crossAppAuthz, fieldScrubber, tokenManager)
 	genericAdapter := NewGenericAdapter(upstreamRouter, poolManager)
 
 	return &defaultRuntime{
 		adapters:         []Adapter{httpAdapter},
 		fallback:         genericAdapter,
 		upstreamRouter:   upstreamRouter,
+		poolManager:      poolManager,
 		crossAppAuthz:    crossAppAuthz,
 		fieldScrubber:    fieldScrubber,
 		identityInjector: identityInjector,
@@ -107,6 +111,11 @@ func (r *defaultRuntime) Reload(cfg RuntimeConfig) error {
 	if cfg.Upstream != nil {
 		if err := r.upstreamRouter.Reload(cfg.Upstream); err != nil {
 			return fmt.Errorf("upstream reload: %w", err)
+		}
+		if r.poolManager != nil {
+			if err := r.poolManager.Reload(cfg.PoolManager, cfg.Upstream); err != nil {
+				return fmt.Errorf("pool reload: %w", err)
+			}
 		}
 	}
 	if cfg.Authz != nil {

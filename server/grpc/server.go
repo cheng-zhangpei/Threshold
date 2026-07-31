@@ -7,6 +7,7 @@ import (
 	"Threshold/server/dispatch"
 	"Threshold/server/router/router_v1"
 	"Threshold/server/router/router_v2"
+	"Threshold/server/security"
 	"Threshold/server/token"
 	"crypto/tls"
 	"fmt"
@@ -45,6 +46,8 @@ func New(
 	dm *dispatch.DispatchManager,
 	db *storage.BoltStore,
 	grpcCreds credentials.TransportCredentials,
+	rt security.Runtime,
+	cfgPath string,
 ) (*Server, error) {
 	var opts []grpc.ServerOption
 
@@ -85,7 +88,7 @@ func New(
 		log.Println("Admin already initialized.")
 	}
 
-	handler := NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, portraitStore, waiter, dm, adminStore, tokenStore)
+	handler := NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, portraitStore, waiter, dm, adminStore, tokenStore, rt, cfgPath)
 	pb.RegisterSecurityProxyServer(grpcServer, handler)
 
 	listener, err := net.Listen("tcp", cfg.GRPC.ListenAddr)
