@@ -72,6 +72,9 @@ Commands:
   unregister   Remove a device from fingerprint tree
   list         List all registered devices
   reload       Hot-reload security runtime configuration
+  set-auth     Set device authentication mode (mtls or dynamic_key)
+  show-auth    Show device authentication mode
+  list-auth    List all device authentication modes
   ca init      Initialize Certificate Authority
   cert issue   Issue a TLS certificate
 
@@ -84,6 +87,9 @@ Examples:
   adminctl register -server 127.0.0.1:50051 -uuid my-device -os linux
   adminctl list -server 127.0.0.1:50051
   adminctl reload -server 127.0.0.1:50051 [-config /path/to/config.yaml]
+  adminctl set-auth -server 127.0.0.1:50051 -uuid my-device -mode dynamic_key
+  adminctl show-auth -server 127.0.0.1:50051 -uuid my-device
+  adminctl list-auth -server 127.0.0.1:50051
   adminctl logout`)
 }
 
@@ -452,6 +458,117 @@ func cmdReload(args []string) {
 		fmt.Fprintf(os.Stderr, "Reload failed: %s\n", resp.Reason)
 		os.Exit(1)
 	}
+}
+
+// ============================================================
+// set-auth — 设置设备认证模式
+// ============================================================
+
+func cmdSetAuth(args []string) {
+	fs := flag.NewFlagSet("set-auth", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	uuid := fs.String("uuid", "", "device UUID (required)")
+	mode := fs.String("mode", "", "auth mode: mtls or dynamic_key (required)")
+	fs.Parse(args)
+
+	if *uuid == "" {
+		log.Fatal("error: -uuid is required")
+	}
+	if *mode == "" {
+		log.Fatal("error: -mode is required (mtls or dynamic_key)")
+	}
+	if *mode != "mtls" && *mode != "dynamic_key" {
+		log.Fatalf("error: invalid mode %q (must be mtls or dynamic_key)", *mode)
+	}
+
+	tk := mustLoadToken()
+	client, conn := connect(*server)
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	resp, err := client.SetDeviceAuthMode(ctx, &pb.SetDeviceAuthModeRequest{
+		Token:      tk,
+		DeviceUuid: *uuid,
+		AuthMode:   *mode,
+	})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	if resp.Success {
+		fmt.Printf("Device %s auth mode set to: %s\n", *uuid, *mode)
+	} else {
+		fmt.Fprintf(os.Stderr, "Failed: %s\n", resp.Reason)
+		os.Exit(1)
+	}
+}
+
+// ============================================================
+// show-auth — 查看设备认证模式
+// ============================================================
+
+func cmdShowAuth(args []string) {
+	fs := flag.NewFlagSet("show-auth", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	uuid := fs.String("uuid", "", "device UUID (required)")
+	fs.Parse(args)
+
+	if *uuid == "" {
+		log.Fatal("error: -uuid is required")
+	}
+
+	tk := mustLoadToken()
+	client, conn := connect(*server)
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	resp, err := client.GetDeviceAuthMode(ctx, &pb.GetDeviceAuthModeRequest{
+		Token:      tk,
+		DeviceUuid: *uuid,
+	})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	fmt.Printf("Device: %s\nAuth Mode: %s\n", resp.DeviceUuid, resp.AuthMode)
+}
+
+// ============================================================
+// list-auth — 列出所有设备认证模式
+// ============================================================
+
+func cmdListAuth(args []string) {
+	fs := flag.NewFlagSet("list-auth", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	fs.Parse(args)
+
+	tk := mustLoadToken()
+	client, conn := connect(*server)
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	resp, err := client.ListDeviceAuthModes(ctx, &pb.ListDeviceAuthModesRequest{
+		Token: tk,
+	})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+
+	if len(resp.Devices) == 0 {
+		fmt.Println("No device auth mode records.")
+		return
+	}
+
+	fmt.Printf("%-40s %-15s\n", "UUID", "Auth Mode")
+	fmt.Printf("%-40s %-15s\n", "----------------------------------------", "---------------")
+	for _, d := range resp.Devices {
+		fmt.Printf("%-40s %-15s\n", d.DeviceUuid, d.AuthMode)
+	}
+	fmt.Printf("\nTotal: %d device(s)\n", len(resp.Devices))
 }
 
 // ============================================================

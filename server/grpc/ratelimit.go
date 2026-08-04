@@ -56,3 +56,12 @@ func (tb *TokenBucket) Tokens() float64 {
 
 func (tb *TokenBucket) Rate() float64 { return tb.rate }
 func (tb *TokenBucket) Burst() int    { return tb.burst }
+
+// Reload 热加载令牌桶参数
+func (tb *TokenBucket) Reload(rate float64, burst int) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	tb.rate = rate
+	tb.burst = burst
+	// 不重置 tokens，让现有令牌自然消耗
+}

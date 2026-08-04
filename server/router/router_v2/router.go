@@ -170,3 +170,45 @@ func (r *Router) Shutdown() {
 	r.wg.Wait()
 	log.Printf("[RouterV2] shutdown complete")
 }
+
+// ============================================================
+// Reload 支持
+// ============================================================
+
+// ReloadRules 热加载路由规则
+// 原子替换 RuleEngine，不影响正在处理的请求
+func (r *Router) ReloadRules(cfg *Config) error {
+	if cfg == nil {
+		return fmt.Errorf("router_v2: config is nil")
+	}
+	newEngine := NewRuleEngine(cfg)
+	r.engine = newEngine // 指针替换，原子操作
+	log.Printf("[RouterV2] rules reloaded: %d rules", len(newEngine.rules))
+	return nil
+}
+
+// ReloadFromFile 从文件热加载路由规则
+func (r *Router) ReloadFromFile(configPath string) error {
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		return fmt.Errorf("load router config: %w", err)
+	}
+	return r.ReloadRules(cfg)
+}
+
+// ReloadFromInterface 实现 reload.Reloadable 接口
+// cfg 类型：*Config 或 nil（从文件重载）
+func (r *Router) ReloadFromInterface(cfg interface{}) error {
+	if cfg == nil {
+		return nil // nil = 无变更
+	}
+	switch c := cfg.(type) {
+	case *Config:
+		return r.ReloadRules(c)
+	default:
+		return fmt.Errorf("router_v2: unsupported config type %T", cfg)
+	}
+}
+
+// ReloadName 实现 reload.Reloadable 接口
+func (r *Router) ReloadName() string { return "router_v2" }

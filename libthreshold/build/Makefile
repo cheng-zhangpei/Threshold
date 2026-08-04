@@ -214,6 +214,30 @@ src/device_uuid.c.s:
 	$(MAKE) $(MAKESILENT) -f CMakeFiles/threshold.dir/build.make CMakeFiles/threshold.dir/src/device_uuid.c.s
 .PHONY : src/device_uuid.c.s
 
+src/dynkey.o: src/dynkey.c.o
+.PHONY : src/dynkey.o
+
+# target to build an object file
+src/dynkey.c.o:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/threshold.dir/build.make CMakeFiles/threshold.dir/src/dynkey.c.o
+.PHONY : src/dynkey.c.o
+
+src/dynkey.i: src/dynkey.c.i
+.PHONY : src/dynkey.i
+
+# target to preprocess a source file
+src/dynkey.c.i:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/threshold.dir/build.make CMakeFiles/threshold.dir/src/dynkey.c.i
+.PHONY : src/dynkey.c.i
+
+src/dynkey.s: src/dynkey.c.s
+.PHONY : src/dynkey.s
+
+# target to generate assembly for a file
+src/dynkey.c.s:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/threshold.dir/build.make CMakeFiles/threshold.dir/src/dynkey.c.s
+.PHONY : src/dynkey.c.s
+
 src/framing.o: src/framing.c.o
 .PHONY : src/framing.o
 
@@ -377,6 +401,9 @@ help:
 	@echo "... src/device_uuid.o"
 	@echo "... src/device_uuid.i"
 	@echo "... src/device_uuid.s"
+	@echo "... src/dynkey.o"
+	@echo "... src/dynkey.i"
+	@echo "... src/dynkey.s"
 	@echo "... src/framing.o"
 	@echo "... src/framing.i"
 	@echo "... src/framing.s"

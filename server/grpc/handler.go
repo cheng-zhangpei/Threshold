@@ -1,12 +1,6 @@
 package grpc
 
 import (
-	"Threshold/pkg/waiter"
-	"Threshold/server/admin"
-	"Threshold/server/dispatch"
-	router_v1 "Threshold/server/router/router_v1"
-	"Threshold/server/router/router_v2"
-	"Threshold/server/token"
 	"context"
 	"fmt"
 	"log"
@@ -14,20 +8,25 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
+	"Threshold/pkg/config"
+	pb "Threshold/pkg/proto/pb"
+	"Threshold/pkg/reload"
 	"Threshold/pkg/types"
+	"Threshold/pkg/waiter"
+	"Threshold/server/admin"
 	"Threshold/server/alert"
 	"Threshold/server/decision"
+	"Threshold/server/dispatch"
 	"Threshold/server/fingerprint"
 	"Threshold/server/output"
 	"Threshold/server/portrait"
-
-	"Threshold/pkg/config"
+	router_v1 "Threshold/server/router/router_v1"
+	"Threshold/server/router/router_v2"
 	"Threshold/server/security"
+	"Threshold/server/token"
 
-	pb "Threshold/pkg/proto/pb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type Handler struct {
@@ -50,8 +49,9 @@ type Handler struct {
 	AdminStore *admin.Store
 	TokenStore *token.Store
 
-	runtime security.Runtime
-	cfgPath string
+	runtime  security.Runtime
+	cfgPath  string
+	reloader *reload.GlobalReloader
 }
 
 func NewHandler(
@@ -68,6 +68,7 @@ func NewHandler(
 	TokenStore *token.Store,
 	rt security.Runtime,
 	cfgPath string,
+	reloader *reload.GlobalReloader,
 ) *Handler {
 	//NewWaiter()
 	return &Handler{
@@ -241,6 +242,39 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 				continue
 			}
 			// Worker 已经将消息放入 OutputBuffer/AlertQueue，这里不需要再放
+		}
+
+		// ----- 4.5 Security Runtime 转发（如果启用） -----
+		if h.runtime != nil && decisionResult.Action == types.ALLOW {
+			connID := fmt.Sprintf("grpc-%s-%d", req.DeviceUuid, time.Now().UnixNano())
+			resp := h.runtime.Process(&security.ForwardRequest{
+				ConnID:     connID,
+				DeviceUUID: req.DeviceUuid,
+				Target:     connCtx.TargetAddr,
+				RawPayload: req.RawHttpRequest,
+			})
+			if resp.Err != nil {
+				if isRuntimeDeny(resp.Err) {
+					stream.Send(&pb.ProxyResponse{
+						ConnectionId: req.ConnectionId,
+						Status:       pb.Status_BLOCKED,
+						Reason:       resp.Err.Error(),
+					})
+				} else {
+					stream.Send(&pb.ProxyResponse{
+						ConnectionId: req.ConnectionId,
+						Status:       pb.Status_RATE_LIMITED,
+						Reason:       resp.Err.Error(),
+					})
+				}
+				continue
+			}
+			stream.Send(&pb.ProxyResponse{
+				ConnectionId:    req.ConnectionId,
+				Status:          pb.Status_OK,
+				RawHttpResponse: resp.Payload,
+			})
+			continue
 		}
 
 		// ----- 5. 阻断处理（不需要等待后端响应） -----
@@ -581,4 +615,118 @@ func logReloadConfig(cfgPath string, sr *config.SecurityRuntimeConfig) {
 	}
 	log.Printf("[RELOAD]   Identity Header: %s", sr.Identity.Header)
 	log.Printf("[RELOAD] ======================================================")
+}
+
+// ============================================================
+// Global Reload: 全局配置热加载
+// ============================================================
+
+// ReloadServerConfig 全局配置热加载
+// 支持选择性重载指定模块，或全量重载所有模块
+func (h *Handler) ReloadServerConfig(ctx context.Context, req *pb.ReloadServerConfigRequest) (*pb.ReloadServerConfigResponse, error) {
+	if err := h.validateAdminToken(req.Token); err != nil {
+		return &pb.ReloadServerConfigResponse{Success: false, Reason: err.Error()}, nil
+	}
+
+	if h.reloader == nil {
+		return &pb.ReloadServerConfigResponse{Success: false, Reason: "global reloader not initialized"}, nil
+	}
+
+	// 指定模块重载
+	if len(req.Modules) > 0 {
+		return h.reloadSpecificModules(req)
+	}
+
+	// 全量重载
+	report, err := h.reloader.ReloadAll()
+	if err != nil {
+		return &pb.ReloadServerConfigResponse{
+			Success: false,
+			Reason:  err.Error(),
+		}, nil
+	}
+
+	return &pb.ReloadServerConfigResponse{
+		Success:   report.AllOK,
+		Version:   report.Version,
+		Timestamp: report.Timestamp,
+		Took:      report.Took,
+	}, nil
+}
+
+// reloadSpecificModules 选择性重载指定模块
+// isRuntimeDeny 判断是否为 Security Runtime 策略拒绝
+func isRuntimeDeny(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "cross-app denied") ||
+		strings.Contains(msg, "route:") ||
+		strings.Contains(msg, "resolve target:")
+}
+
+func (h *Handler) reloadSpecificModules(req *pb.ReloadServerConfigRequest) (*pb.ReloadServerConfigResponse, error) {
+	// 从配置文件加载
+	cfg, err := config.LoadServerConfig(h.reloader.CfgPath())
+	if err != nil {
+		return &pb.ReloadServerConfigResponse{
+			Success: false,
+			Reason:  fmt.Sprintf("load config: %v", err),
+		}, nil
+	}
+
+	// 根据请求的模块列表构建重载配置
+	var configs []reload.ModuleConfig
+	for _, mod := range req.Modules {
+		switch mod {
+		case "security_runtime":
+			if h.runtime != nil {
+				if err := h.runtime.Reload(cfg.SecurityRuntime.ToSecurityRuntimeConfig()); err != nil {
+					log.Printf("[RELOAD] security_runtime failed: %v", err)
+					continue
+				}
+				log.Printf("[RELOAD] security_runtime: OK")
+			}
+		case "router_v2":
+			if h.r2 != nil && cfg.Router.R2Config != "" {
+				if err := h.r2.ReloadFromFile(cfg.Router.R2Config); err != nil {
+					log.Printf("[RELOAD] router_v2 failed: %v", err)
+					continue
+				}
+				log.Printf("[RELOAD] router_v2: OK")
+			}
+		case "fingerprint":
+			if h.fpTree != nil {
+				mode := cfg.Fingerprint.MatchMode
+				if err := h.fpTree.Reload(fingerprint.FingerprintReloadConfig{MatchMode: &mode}); err != nil {
+					log.Printf("[RELOAD] fingerprint failed: %v", err)
+					continue
+				}
+				log.Printf("[RELOAD] fingerprint: OK")
+			}
+		default:
+			log.Printf("[RELOAD] unknown module: %s", mod)
+		}
+	}
+
+	_ = configs // 预留：后续可用于 GlobalReloader 调度
+
+	return &pb.ReloadServerConfigResponse{
+		Success:   true,
+		Version:   h.reloader.Version() + 1,
+		Timestamp: time.Now().UnixMilli(),
+	}, nil
+}
+
+// GetReloadStatus 获取当前重载状态
+func (h *Handler) GetReloadStatus(ctx context.Context, req *pb.GetReloadStatusRequest) (*pb.GetReloadStatusResponse, error) {
+	if h.reloader == nil {
+		return &pb.GetReloadStatusResponse{}, nil
+	}
+	return &pb.GetReloadStatusResponse{
+		Version:    h.reloader.Version(),
+		LastReload: h.reloader.LastReload(),
+		CfgPath:    h.reloader.CfgPath(),
+	}, nil
 }

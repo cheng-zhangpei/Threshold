@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 
 	"Threshold/pkg/config"
 	"Threshold/pkg/proto/pb"
@@ -109,6 +110,7 @@ func (n *Node) hasChildren() bool            { return len(n.children) > 0 }
 // ============================================================
 
 type Tree struct {
+	mu       sync.RWMutex
 	root     *Node
 	store    storage.Store
 	wal      *storage.WAL
@@ -561,4 +563,65 @@ func printNode(buf *bytes.Buffer, node *Node, prefix string, isLast bool) {
 		}
 		printNode(buf, child, newPrefix, isLastChild)
 	}
+}
+
+// ============================================================
+// Reload 支持
+// ============================================================
+
+// FingerprintReloadConfig 指纹树热加载配置
+type FingerprintReloadConfig struct {
+	MatchMode  *string                  `yaml:"match_mode"`
+	Dimensions []config.DimensionPolicy `yaml:"dimensions"`
+}
+
+// Reload 热加载指纹匹配策略
+// 注意：这不会重新加载指纹数据（数据通过 WAL 增量同步）
+func (t *Tree) Reload(cfg FingerprintReloadConfig) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if cfg.MatchMode != nil {
+		t.policies = buildPoliciesFromMode(*cfg.MatchMode, cfg.Dimensions)
+		log.Printf("[FP] policies reloaded: match_mode=%s", *cfg.MatchMode)
+	}
+	return nil
+}
+
+// ReloadFromInterface 实现 reload.Reloadable 接口
+func (t *Tree) ReloadFromInterface(cfg interface{}) error {
+	if cfg == nil {
+		return nil
+	}
+	fpCfg, ok := cfg.(FingerprintReloadConfig)
+	if !ok {
+		return fmt.Errorf("fingerprint: invalid config type %T", cfg)
+	}
+	return t.Reload(fpCfg)
+}
+
+// ReloadName 实现 reload.Reloadable 接口
+func (t *Tree) ReloadName() string { return "fingerprint" }
+
+// buildPoliciesFromMode 从 match_mode + dimensions 构建策略
+func buildPoliciesFromMode(matchMode string, dimensions []config.DimensionPolicy) dimensionPolicies {
+	policies := make(dimensionPolicies)
+
+	if preset, ok := presetModes[matchMode]; ok {
+		for dim, action := range preset {
+			policies[dim] = action
+		}
+	}
+
+	for _, dp := range dimensions {
+		policies[dp.Name] = dp.Action
+	}
+
+	for _, dim := range []string{"os", "ip", "port", "protocol"} {
+		if _, ok := policies[dim]; !ok {
+			policies[dim] = ActionAudit
+		}
+	}
+
+	return policies
 }

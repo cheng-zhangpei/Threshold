@@ -1,7 +1,9 @@
 package main
 
 import (
+	"Threshold/pkg/dynkey"
 	"Threshold/pkg/pki"
+	"Threshold/pkg/reload"
 	"Threshold/pkg/waiter"
 	"Threshold/server/router/router_v1"
 	"Threshold/server/router/router_v2"
@@ -168,7 +170,10 @@ func main() {
 		log.Println("security runtime enabled")
 	}
 
-	grpcServer, err := servergrpc.New(cfg, fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, store, grpcCreds, secRuntime, cfgPath)
+	// --- Global Reloader ---
+	reloader := reload.NewGlobalReloader(cfgPath)
+
+	grpcServer, err := servergrpc.New(cfg, fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, store, grpcCreds, secRuntime, cfgPath, reloader)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "grpc server: %v\n", err)
 		os.Exit(1)
@@ -216,6 +221,21 @@ func main() {
 			MaxResponseSize: dc.MaxResponseSize,
 		}
 
+		var dynKeyMgr *dynkey.Manager
+		if dc.DynamicKey.Enabled {
+			var dkErr error
+			dynKeyMgr, dkErr = dynkey.NewManager(dynkey.Config{
+				Enabled:          dc.DynamicKey.Enabled,
+				RotationSeconds:  dc.DynamicKey.RotationSeconds,
+				ToleranceBuckets: dc.DynamicKey.ToleranceBuckets,
+				MasterSecretEnv:  dc.DynamicKey.MasterSecretEnv,
+			})
+			if dkErr != nil {
+				log.Printf("[dynkey] init failed: %v", dkErr)
+			} else {
+				log.Printf("[dynkey] initialized: rotation=%ds tolerance=%d", dynKeyMgr.RotationSeconds(), dynKeyMgr.ToleranceBuckets())
+			}
+		}
 		tcpListener := tcplistener.New(
 			tcpCfg, fpTree, alertQueue,
 			tcplistener.Deps{
@@ -223,6 +243,7 @@ func main() {
 				Engine:   engine,
 				Portrait: ps,
 				Runtime:  secRuntime,
+				DynKey:   dynKeyMgr,
 			},
 		)
 

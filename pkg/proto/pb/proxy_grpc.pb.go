@@ -30,6 +30,11 @@ const (
 	SecurityProxy_LoginAdmin_FullMethodName            = "/proxy.SecurityProxy/LoginAdmin"
 	SecurityProxy_InitAdmin_FullMethodName             = "/proxy.SecurityProxy/InitAdmin"
 	SecurityProxy_ReloadSecurityRuntime_FullMethodName = "/proxy.SecurityProxy/ReloadSecurityRuntime"
+	SecurityProxy_SetDeviceAuthMode_FullMethodName     = "/proxy.SecurityProxy/SetDeviceAuthMode"
+	SecurityProxy_GetDeviceAuthMode_FullMethodName     = "/proxy.SecurityProxy/GetDeviceAuthMode"
+	SecurityProxy_ListDeviceAuthModes_FullMethodName   = "/proxy.SecurityProxy/ListDeviceAuthModes"
+	SecurityProxy_ReloadServerConfig_FullMethodName    = "/proxy.SecurityProxy/ReloadServerConfig"
+	SecurityProxy_GetReloadStatus_FullMethodName       = "/proxy.SecurityProxy/GetReloadStatus"
 )
 
 // SecurityProxyClient is the client API for SecurityProxy service.
@@ -88,6 +93,13 @@ type SecurityProxyClient interface {
 	// 动态重载 Security Runtime 配置（上游路由、白名单、字段过滤等）
 	// 配置从文件加载，变更后连接池重新初始化
 	ReloadSecurityRuntime(ctx context.Context, in *ReloadSecurityRuntimeRequest, opts ...grpc.CallOption) (*ReloadSecurityRuntimeResponse, error)
+	// Admin: Device auth mode management
+	SetDeviceAuthMode(ctx context.Context, in *SetDeviceAuthModeRequest, opts ...grpc.CallOption) (*SetDeviceAuthModeResponse, error)
+	GetDeviceAuthMode(ctx context.Context, in *GetDeviceAuthModeRequest, opts ...grpc.CallOption) (*GetDeviceAuthModeResponse, error)
+	ListDeviceAuthModes(ctx context.Context, in *ListDeviceAuthModesRequest, opts ...grpc.CallOption) (*ListDeviceAuthModesResponse, error)
+	// Global reload
+	ReloadServerConfig(ctx context.Context, in *ReloadServerConfigRequest, opts ...grpc.CallOption) (*ReloadServerConfigResponse, error)
+	GetReloadStatus(ctx context.Context, in *GetReloadStatusRequest, opts ...grpc.CallOption) (*GetReloadStatusResponse, error)
 }
 
 type securityProxyClient struct {
@@ -223,6 +235,56 @@ func (c *securityProxyClient) ReloadSecurityRuntime(ctx context.Context, in *Rel
 	return out, nil
 }
 
+func (c *securityProxyClient) SetDeviceAuthMode(ctx context.Context, in *SetDeviceAuthModeRequest, opts ...grpc.CallOption) (*SetDeviceAuthModeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetDeviceAuthModeResponse)
+	err := c.cc.Invoke(ctx, SecurityProxy_SetDeviceAuthMode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *securityProxyClient) GetDeviceAuthMode(ctx context.Context, in *GetDeviceAuthModeRequest, opts ...grpc.CallOption) (*GetDeviceAuthModeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDeviceAuthModeResponse)
+	err := c.cc.Invoke(ctx, SecurityProxy_GetDeviceAuthMode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *securityProxyClient) ListDeviceAuthModes(ctx context.Context, in *ListDeviceAuthModesRequest, opts ...grpc.CallOption) (*ListDeviceAuthModesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListDeviceAuthModesResponse)
+	err := c.cc.Invoke(ctx, SecurityProxy_ListDeviceAuthModes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *securityProxyClient) ReloadServerConfig(ctx context.Context, in *ReloadServerConfigRequest, opts ...grpc.CallOption) (*ReloadServerConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReloadServerConfigResponse)
+	err := c.cc.Invoke(ctx, SecurityProxy_ReloadServerConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *securityProxyClient) GetReloadStatus(ctx context.Context, in *GetReloadStatusRequest, opts ...grpc.CallOption) (*GetReloadStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetReloadStatusResponse)
+	err := c.cc.Invoke(ctx, SecurityProxy_GetReloadStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SecurityProxyServer is the server API for SecurityProxy service.
 // All implementations must embed UnimplementedSecurityProxyServer
 // for forward compatibility.
@@ -279,6 +341,13 @@ type SecurityProxyServer interface {
 	// 动态重载 Security Runtime 配置（上游路由、白名单、字段过滤等）
 	// 配置从文件加载，变更后连接池重新初始化
 	ReloadSecurityRuntime(context.Context, *ReloadSecurityRuntimeRequest) (*ReloadSecurityRuntimeResponse, error)
+	// Admin: Device auth mode management
+	SetDeviceAuthMode(context.Context, *SetDeviceAuthModeRequest) (*SetDeviceAuthModeResponse, error)
+	GetDeviceAuthMode(context.Context, *GetDeviceAuthModeRequest) (*GetDeviceAuthModeResponse, error)
+	ListDeviceAuthModes(context.Context, *ListDeviceAuthModesRequest) (*ListDeviceAuthModesResponse, error)
+	// Global reload
+	ReloadServerConfig(context.Context, *ReloadServerConfigRequest) (*ReloadServerConfigResponse, error)
+	GetReloadStatus(context.Context, *GetReloadStatusRequest) (*GetReloadStatusResponse, error)
 	mustEmbedUnimplementedSecurityProxyServer()
 }
 
@@ -321,6 +390,21 @@ func (UnimplementedSecurityProxyServer) InitAdmin(context.Context, *InitAdminReq
 }
 func (UnimplementedSecurityProxyServer) ReloadSecurityRuntime(context.Context, *ReloadSecurityRuntimeRequest) (*ReloadSecurityRuntimeResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReloadSecurityRuntime not implemented")
+}
+func (UnimplementedSecurityProxyServer) SetDeviceAuthMode(context.Context, *SetDeviceAuthModeRequest) (*SetDeviceAuthModeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetDeviceAuthMode not implemented")
+}
+func (UnimplementedSecurityProxyServer) GetDeviceAuthMode(context.Context, *GetDeviceAuthModeRequest) (*GetDeviceAuthModeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetDeviceAuthMode not implemented")
+}
+func (UnimplementedSecurityProxyServer) ListDeviceAuthModes(context.Context, *ListDeviceAuthModesRequest) (*ListDeviceAuthModesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListDeviceAuthModes not implemented")
+}
+func (UnimplementedSecurityProxyServer) ReloadServerConfig(context.Context, *ReloadServerConfigRequest) (*ReloadServerConfigResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReloadServerConfig not implemented")
+}
+func (UnimplementedSecurityProxyServer) GetReloadStatus(context.Context, *GetReloadStatusRequest) (*GetReloadStatusResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetReloadStatus not implemented")
 }
 func (UnimplementedSecurityProxyServer) mustEmbedUnimplementedSecurityProxyServer() {}
 func (UnimplementedSecurityProxyServer) testEmbeddedByValue()                       {}
@@ -512,6 +596,96 @@ func _SecurityProxy_ReloadSecurityRuntime_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SecurityProxy_SetDeviceAuthMode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetDeviceAuthModeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecurityProxyServer).SetDeviceAuthMode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecurityProxy_SetDeviceAuthMode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecurityProxyServer).SetDeviceAuthMode(ctx, req.(*SetDeviceAuthModeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SecurityProxy_GetDeviceAuthMode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDeviceAuthModeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecurityProxyServer).GetDeviceAuthMode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecurityProxy_GetDeviceAuthMode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecurityProxyServer).GetDeviceAuthMode(ctx, req.(*GetDeviceAuthModeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SecurityProxy_ListDeviceAuthModes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListDeviceAuthModesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecurityProxyServer).ListDeviceAuthModes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecurityProxy_ListDeviceAuthModes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecurityProxyServer).ListDeviceAuthModes(ctx, req.(*ListDeviceAuthModesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SecurityProxy_ReloadServerConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReloadServerConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecurityProxyServer).ReloadServerConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecurityProxy_ReloadServerConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecurityProxyServer).ReloadServerConfig(ctx, req.(*ReloadServerConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SecurityProxy_GetReloadStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetReloadStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecurityProxyServer).GetReloadStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecurityProxy_GetReloadStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecurityProxyServer).GetReloadStatus(ctx, req.(*GetReloadStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SecurityProxy_ServiceDesc is the grpc.ServiceDesc for SecurityProxy service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -550,6 +724,26 @@ var SecurityProxy_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReloadSecurityRuntime",
 			Handler:    _SecurityProxy_ReloadSecurityRuntime_Handler,
+		},
+		{
+			MethodName: "SetDeviceAuthMode",
+			Handler:    _SecurityProxy_SetDeviceAuthMode_Handler,
+		},
+		{
+			MethodName: "GetDeviceAuthMode",
+			Handler:    _SecurityProxy_GetDeviceAuthMode_Handler,
+		},
+		{
+			MethodName: "ListDeviceAuthModes",
+			Handler:    _SecurityProxy_ListDeviceAuthModes_Handler,
+		},
+		{
+			MethodName: "ReloadServerConfig",
+			Handler:    _SecurityProxy_ReloadServerConfig_Handler,
+		},
+		{
+			MethodName: "GetReloadStatus",
+			Handler:    _SecurityProxy_GetReloadStatus_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

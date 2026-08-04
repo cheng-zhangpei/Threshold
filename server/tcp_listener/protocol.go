@@ -13,24 +13,56 @@ const (
 	Magic1  byte = 0x48 // 'H'
 	Version byte = 0x01
 
+	VersionV2 byte = 0x02 // 动态密钥握手包版本
+
 	AddrIPv4 byte = 0x01
 	AddrIPv6 byte = 0x02
 
-	StatusOK      byte = 0x00
-	StatusBlocked byte = 0x01
-	StatusLimited byte = 0x02
-	StatusError   byte = 0x03 // 网络/上游错误（区别于安全阻断）
+	StatusOK         byte = 0x00
+	StatusBlocked    byte = 0x01
+	StatusLimited    byte = 0x02
+	StatusError      byte = 0x03 // 网络/上游错误（区别于安全阻断）
+	StatusAuthFailed byte = 0x04 // 动态密钥验证失败
 
 	MaxPayloadSize = 1 << 20 // 1MB
+
+	// 动态密钥认证模式常量
+	AuthModeMTLS   byte = 0x00 // mTLS（现有）
+	AuthModeDynKey byte = 0x01 // 动态密钥（新增）
+
+	// 动态密钥字段长度
+	DynKeyNonceLen = 32
+	DynKeyTokenLen = 32
 )
 
 // Handshake 解析后的握手包
+// Version 0x01（mTLS 模式）
 type Handshake struct {
 	UUID       string
 	AddrFamily byte
 	Port       uint16
 	IP         string
 	Target     string // "ip:port"
+}
+
+// HandshakeV2 v2 握手包扩展结构
+// Version 0x02（动态密钥模式），内嵌 Handshake
+type HandshakeV2 struct {
+	Handshake
+	Version  byte
+	AuthMode byte
+	Nonce    []byte // 32 字节随机值
+	Token    []byte // 32 字节 HMAC-SHA256(session_key, nonce)
+}
+
+// authModeStr 返回认证模式的字符串表示
+func authModeStr(mode byte) string {
+	switch mode {
+	case AuthModeDynKey:
+		return "dynkey"
+	default:
+		return "mtls"
+	}
 }
 
 // readFrame 读取客户端发来的帧: [4字节BE长度][payload]
@@ -61,29 +93,33 @@ func writeRespFrame(w io.Writer, status byte, payload []byte) error {
 	return err
 }
 
-// parseHandshake 解析握手包二进制数据
+// parseHandshakeExtended 统一入口，根据 Version 字段自动判断 v1/v2
 //
-// 布局:
+// v1 握手包:
 //
-//	Magic(2) + Version(1) + UUIDLen(1) + UUID(var)
-//	+ AddrFamily(1) + Port(2 BE) + IP(4 or 16)
-func parseHandshake(data []byte) (*Handshake, error) {
+//	Magic(2) + 0x01(1) + UUIDLen(1) + UUID + AddrFamily(1) + Port(2) + IP(4/16)
+//
+// v2 握手包:
+//
+//	Magic(2) + 0x02(1) + UUIDLen(1) + UUID + AddrFamily(1) + Port(2) + IP(4/16)
+//	+ AuthMode(1) + NonceLen(2 BE) + Nonce(32) + TokenLen(2 BE) + Token(32)
+func parseHandshakeExtended(data []byte) (*HandshakeV2, error) {
 	if len(data) < 7 {
 		return nil, fmt.Errorf("handshake too short: %d bytes", len(data))
 	}
-	off := 0
 
 	// Magic
 	if data[0] != Magic0 || data[1] != Magic1 {
 		return nil, fmt.Errorf("bad magic: 0x%02x 0x%02x", data[0], data[1])
 	}
-	off = 2
 
-	// Version
-	if data[off] != Version {
-		return nil, fmt.Errorf("unsupported version: %d", data[off])
+	version := data[2]
+	if version != Version && version != VersionV2 {
+		return nil, fmt.Errorf("unsupported version: %d", version)
 	}
-	off++
+
+	// 解析公共字段（v1 和 v2 前半部分相同）
+	off := 3
 
 	// UUID
 	uuidLen := int(data[off])
@@ -116,20 +152,83 @@ func parseHandshake(data []byte) (*Handshake, error) {
 			return nil, fmt.Errorf("ipv4 addr too short")
 		}
 		ip = net.IP(data[off : off+4]).String()
+		off += 4
 	case AddrIPv6:
 		if off+16 > len(data) {
 			return nil, fmt.Errorf("ipv6 addr too short")
 		}
 		ip = net.IP(data[off : off+16]).String()
+		off += 16
 	default:
 		return nil, fmt.Errorf("unknown addr family: %d", family)
 	}
 
-	return &Handshake{
-		UUID:       uuid,
-		AddrFamily: family,
-		Port:       port,
-		IP:         ip,
-		Target:     net.JoinHostPort(ip, fmt.Sprintf("%d", port)),
-	}, nil
+	hs := &HandshakeV2{
+		Handshake: Handshake{
+			UUID:       uuid,
+			AddrFamily: family,
+			Port:       port,
+			IP:         ip,
+			Target:     net.JoinHostPort(ip, fmt.Sprintf("%d", port)),
+		},
+		Version:  version,
+		AuthMode: AuthModeMTLS, // 默认 mTLS
+	}
+
+	// v1 握手包到此结束
+	if version == Version {
+		return hs, nil
+	}
+
+	// ── v2 扩展字段 ──
+
+	// AuthMode
+	if off >= len(data) {
+		return nil, fmt.Errorf("v2: missing auth mode")
+	}
+	hs.AuthMode = data[off]
+	off++
+
+	// NonceLen + Nonce
+	if off+2 > len(data) {
+		return nil, fmt.Errorf("v2: missing nonce length")
+	}
+	nonceLen := int(binary.BigEndian.Uint16(data[off : off+2]))
+	off += 2
+	if nonceLen != DynKeyNonceLen {
+		return nil, fmt.Errorf("v2: invalid nonce length: %d (expected %d)", nonceLen, DynKeyNonceLen)
+	}
+	if off+nonceLen > len(data) {
+		return nil, fmt.Errorf("v2: nonce overflows packet")
+	}
+	hs.Nonce = make([]byte, nonceLen)
+	copy(hs.Nonce, data[off:off+nonceLen])
+	off += nonceLen
+
+	// TokenLen + Token
+	if off+2 > len(data) {
+		return nil, fmt.Errorf("v2: missing token length")
+	}
+	tokenLen := int(binary.BigEndian.Uint16(data[off : off+2]))
+	off += 2
+	if tokenLen != DynKeyTokenLen {
+		return nil, fmt.Errorf("v2: invalid token length: %d (expected %d)", tokenLen, DynKeyTokenLen)
+	}
+	if off+tokenLen > len(data) {
+		return nil, fmt.Errorf("v2: token overflows packet")
+	}
+	hs.Token = make([]byte, tokenLen)
+	copy(hs.Token, data[off:off+tokenLen])
+	off += tokenLen
+
+	return hs, nil
+}
+
+// parseHandshake 解析握手包 v1（保持向后兼容）
+func parseHandshake(data []byte) (*Handshake, error) {
+	hs, err := parseHandshakeExtended(data)
+	if err != nil {
+		return nil, err
+	}
+	return &hs.Handshake, nil
 }

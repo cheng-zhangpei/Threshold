@@ -45,8 +45,23 @@ type DirectConnectConfig struct {
 	WriteTimeout        string `yaml:"write_timeout"`
 	ReadTimeout         string `yaml:"read_timeout"`
 
-	MaxPayloadSize  int `yaml:"max_payload_size"`
-	MaxResponseSize int `yaml:"max_response_size"`
+	MaxPayloadSize  int          `yaml:"max_payload_size"`
+	MaxResponseSize int          `yaml:"max_response_size"`
+	DynamicKey      DynKeyConfig `yaml:"dynamic_key"`
+}
+
+// DynKeyConfig 动态密钥配置
+type DynKeyConfig struct {
+	Enabled          bool   `yaml:"enabled"`
+	RotationSeconds  int    `yaml:"rotation_seconds"`  // 默认 60
+	ToleranceBuckets int    `yaml:"tolerance_buckets"` // 默认 1
+	MasterSecretEnv  string `yaml:"master_secret_env"` // 环境变量名
+
+	// 连接池独立配置
+	PoolMaxConns    int    `yaml:"pool_max_conns"`    // 默认 500
+	PoolMaxPerHost  int    `yaml:"pool_max_per_host"` // 默认 10
+	PoolMaxLifetime string `yaml:"pool_max_lifetime"` // 默认 10m
+	PoolMaxIdle     string `yaml:"pool_max_idle"`     // 默认 2m
 }
 
 type OutputConfig struct {
@@ -224,6 +239,16 @@ func DefaultServerConfig() *ServerConfig {
 			ReadTimeout:         "10s",
 			MaxPayloadSize:      1 << 20,
 			MaxResponseSize:     10 << 20,
+			DynamicKey: DynKeyConfig{
+				Enabled:          false,
+				RotationSeconds:  60,
+				ToleranceBuckets: 1,
+				MasterSecretEnv:  "THRESHOLD_MASTER_SECRET",
+				PoolMaxConns:     500,
+				PoolMaxPerHost:   10,
+				PoolMaxLifetime:  "10m",
+				PoolMaxIdle:      "2m",
+			},
 		},
 		SecurityRuntime: SecurityRuntimeConfig{
 			Enabled: false,

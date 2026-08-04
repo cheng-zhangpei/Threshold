@@ -19,6 +19,7 @@ func TestNewRuntime_ValidConfig(t *testing.T) {
 				{ID: "app-a", Domains: []string{"a.example.com"}, Backends: []string{"10.0.1.10:8080"}},
 			},
 		},
+		Authz: &authz.AuthzConfig{DefaultPolicy: "deny"},
 	}
 
 	rt, err := NewRuntime(cfg)
@@ -47,7 +48,7 @@ func TestNewRuntime_InvalidUpstream(t *testing.T) {
 }
 
 func TestNewRuntime_NilConfig(t *testing.T) {
-	rt, err := NewRuntime(RuntimeConfig{})
+	rt, err := NewRuntime(RuntimeConfig{Authz: &authz.AuthzConfig{DefaultPolicy: "deny"}})
 	if err != nil {
 		t.Fatalf("nil config: %v", err)
 	}
@@ -75,7 +76,8 @@ func TestProcess_HTTP_RoutedToHTTPAdapter(t *testing.T) {
 	whitelist := authz.NewWhitelist(&authz.AuthzConfig{DefaultPolicy: "allow"})
 	scrubber := filter.NewScrubber(nil)
 
-	httpAdapter := NewHTTPAdapter(router, pools, injector, whitelist, scrubber)
+	tokenMgr := authz.NewTokenManager("test-secret")
+	httpAdapter := NewHTTPAdapter(router, pools, injector, whitelist, scrubber, tokenMgr)
 	genericAdapter := NewGenericAdapter(router, pools)
 
 	rt := &defaultRuntime{
@@ -146,6 +148,7 @@ func TestProcess_WithPoolManager(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Upstream:    upstreamCfg,
 		PoolManager: mgrCfg,
+		Authz:       &authz.AuthzConfig{DefaultPolicy: "deny"},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

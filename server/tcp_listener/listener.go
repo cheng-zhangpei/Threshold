@@ -1,6 +1,7 @@
 package tcplistener
 
 import (
+	"Threshold/pkg/dynkey
 	"Threshold/pkg/types"
 	"Threshold/server/fingerprint"
 	"Threshold/server/portrait"
@@ -130,6 +131,7 @@ type Deps struct {
 	Engine   DecisionEvaluator
 	Portrait *portrait.Store
 	Runtime  security.Runtime // 可选，nil 时走原始转发
+	DynKey   *dynkey.Manager  // 可选，nil 时不启用动态密钥
 }
 
 // ============================================================
@@ -362,19 +364,22 @@ type Listener struct {
 	alert     AlertSender
 	deps      Deps
 	runtime   security.Runtime // 可选，从 deps 中获取
-	pool      *ConnPool
+	pool      *ConnPool        // mTLS 连接池（现有）
+	dynPool   *ConnPool        // 动态密钥连接池（新增）
+	dynKey    *dynkey.Manager  // 动态密钥管理器（新增，可选）
 	ln        net.Listener
 	closeCh   chan struct{}
 	closeOnce sync.Once
 	sem       chan struct{}
 	wg        sync.WaitGroup
 	limiter   *ClientRateLimiter
+	mu        sync.Mutex // 保护 cfg/limiter 热加载
 }
 
 func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 	cfg.ApplyDefaults()
 
-	return &Listener{
+	l := &Listener{
 		cfg:     cfg,
 		fp:      fp,
 		alert:   alert,
@@ -385,6 +390,23 @@ func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 		sem:     make(chan struct{}, cfg.MaxConns),
 		limiter: NewClientRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
 	}
+
+	// 动态密钥：创建专用连接池
+	if deps.DynKey != nil {
+		l.dynKey = deps.DynKey
+		dynCfg := cfg // 复制配置
+		if dynCfg.MaxConns > 500 {
+			dynCfg.MaxConns = 500
+		}
+		if dynCfg.MaxPerHost > 10 {
+			dynCfg.MaxPerHost = 10
+		}
+		l.dynPool = NewConnPool(&dynCfg)
+		log.Printf("[tcplistener] dynkey pool created (maxConns=%d, maxPerHost=%d)",
+			dynCfg.MaxConns, dynCfg.MaxPerHost)
+	}
+
+	return l
 }
 
 // SetRuntime 动态更新安全运行时（热加载时由外部调用）
@@ -431,7 +453,7 @@ func (l *Listener) Start() error {
 			pool := x509.NewCertPool()
 			if pool.AppendCertsFromPEM(caCert) {
 				tlsCfg.ClientCAs = pool
-				tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+				tlsCfg.ClientAuth = tls.RequestClientCert
 				log.Printf("[tcplistener] mTLS enabled (CA=%s)", l.cfg.CACertFile)
 			}
 		}
@@ -500,14 +522,40 @@ func (l *Listener) handle(conn *tls.Conn) {
 	}
 	conn.SetDeadline(time.Time{})
 
-	hs, err := parseHandshake(raw)
+	// 解析握手包（自动识别 v1/v2）
+	hs, err := parseHandshakeExtended(raw)
 	if err != nil {
 		log.Printf("[tcplistener] parse handshake: %v", err)
 		writeRespFrame(conn, StatusBlocked, nil)
 		return
 	}
-	log.Printf("[tcplistener] handshake: uuid=%s target=%s", hs.UUID, hs.Target)
 
+	log.Printf("[tcplistener] handshake: uuid=%s target=%s version=%d auth=%s",
+		hs.UUID, hs.Target, hs.Version, authModeStr(hs.AuthMode))
+
+	// ── 动态密钥验证（v2 握手包） ──
+	if hs.Version == VersionV2 && hs.AuthMode == AuthModeDynKey {
+		if l.dynKey == nil {
+			log.Printf("[tcplistener] dynkey not enabled, rejecting uuid=%s", hs.UUID)
+			writeRespFrame(conn, StatusAuthFailed, nil)
+			if l.alert != nil {
+				l.alert.PutSimple(hs.UUID, "dynamic key not enabled on server")
+			}
+			return
+		}
+		if !l.dynKey.Verify(hs.UUID, hs.Nonce, hs.Token) {
+			log.Printf("[tcplistener] DYNKEY REJECTED uuid=%s", hs.UUID)
+			writeRespFrame(conn, StatusAuthFailed, nil)
+			if l.alert != nil {
+				l.alert.PutSimple(hs.UUID, "dynamic key verification failed")
+			}
+			return
+		}
+		log.Printf("[tcplistener] dynkey verified uuid=%s bucket=%d",
+			hs.UUID, l.dynKey.CurrentBucket())
+	}
+
+	// ── 指纹匹配（不变） ──
 	if l.fp != nil {
 		host, _, _ := net.SplitHostPort(remote)
 		fp := types.DeviceFingerprint{
@@ -537,13 +585,14 @@ func (l *Listener) handle(conn *tls.Conn) {
 		}
 	}
 
+	// ── 发送握手响应 ──
 	conn.SetWriteDeadline(time.Now().Add(l.cfg.WriteTimeout))
 	if err := writeRespFrame(conn, StatusOK, nil); err != nil {
 		return
 	}
 	conn.SetWriteDeadline(time.Time{})
 
-	connID := fmt.Sprintf("mode3-%s-%d", hs.UUID, time.Now().UnixNano())
+	connID := fmt.Sprintf("%s-%s-%d", authModeStr(hs.AuthMode), hs.UUID, time.Now().UnixNano())
 	log.Printf("[tcplistener] session: connID=%s uuid=%s → %s", connID, hs.UUID, hs.Target)
 
 	for {
@@ -561,11 +610,11 @@ func (l *Listener) handle(conn *tls.Conn) {
 			continue
 		}
 
-		l.secureRoute(conn, connID, hs.UUID, hs.Target, remote, reqData)
+		l.secureRoute(conn, connID, hs.UUID, hs.Target, remote, reqData, hs.AuthMode)
 	}
 }
 
-func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remote string, reqData []byte) {
+func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remote string, reqData []byte, authMode byte) {
 	if l.runtime != nil {
 		resp := l.runtime.Process(&security.ForwardRequest{
 			ConnID:     connID,
@@ -585,7 +634,7 @@ func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remot
 		}
 		writeRespFrame(conn, StatusOK, resp.Payload)
 	} else {
-		l.forwardWithPool(conn, target, reqData)
+		l.forwardWithPool(conn, target, reqData, authMode)
 	}
 }
 
@@ -597,11 +646,22 @@ func isSecurityDeny(err error) bool {
 }
 
 // ============================================================
+// 双连接池路由
+// ============================================================
+
+func (l *Listener) getPool(authMode byte) *ConnPool {
+	if authMode == AuthModeDynKey && l.dynPool != nil {
+		return l.dynPool
+	}
+	return l.pool
+}
+
+// ============================================================
 // forwardWithPool: 通用 TCP 转发
 // ============================================================
 
-func (l *Listener) forwardWithPool(conn *tls.Conn, target string, reqData []byte) {
-	respBytes, err := l.doRoundTrip(target, reqData)
+func (l *Listener) forwardWithPool(conn *tls.Conn, target string, reqData []byte, authMode byte) {
+	respBytes, err := l.doRoundTrip(target, reqData, authMode)
 	if err != nil {
 		log.Printf("[tcplistener] roundtrip %s: %v", target, err)
 		writeRespFrame(conn, StatusError, nil)
@@ -626,7 +686,7 @@ func (l *Listener) forwardWithPool(conn *tls.Conn, target string, reqData []byte
 //	服务端在发送完整响应后关闭连接或进入新状态。
 //	在不解析应用层协议的前提下，无法安全判断「响应已完整且连接可复用」。
 //	每次请求新建连接是最安全的选择。DialTimeout 默认 5s，开销可接受。
-func (l *Listener) doRoundTrip(target string, reqData []byte) ([]byte, error) {
+func (l *Listener) doRoundTrip(target string, reqData []byte, authMode byte) ([]byte, error) {
 	conn, err := net.DialTimeout("tcp", target, l.cfg.DialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", target, err)
@@ -667,3 +727,72 @@ func (l *Listener) doRoundTrip(target string, reqData []byte) ([]byte, error) {
 func strPtr(s string) *string {
 	return &s
 }
+
+// ============================================================
+// Reload 支持
+// ============================================================
+
+// ListenerReloadConfig 热加载配置
+type ListenerReloadConfig struct {
+	// 动态密钥参数
+	DynKeyRotation  *int `yaml:"dyn_key_rotation_seconds"`
+	DynKeyTolerance *int `yaml:"dyn_key_tolerance_buckets"`
+
+	// 限流参数
+	RateLimitPerSec *int64 `yaml:"rate_limit_per_sec"`
+	RateLimitBurst  *int64 `yaml:"rate_limit_burst"`
+}
+
+// Reload 热加载 Listener 参数
+// 注意：连接池大小变更需要重建池（不在热加载范围内）
+func (l *Listener) Reload(cfg ListenerReloadConfig) error {
+	// 动态密钥参数
+	if l.dynKey != nil {
+		if cfg.DynKeyRotation != nil || cfg.DynKeyTolerance != nil {
+			dynCfg := dynkey.DynKeyReloadConfig{}
+			if cfg.DynKeyRotation != nil {
+				dynCfg.RotationSeconds = cfg.DynKeyRotation
+			}
+			if cfg.DynKeyTolerance != nil {
+				dynCfg.ToleranceBuckets = cfg.DynKeyTolerance
+			}
+			if err := l.dynKey.Reload(dynCfg); err != nil {
+				return fmt.Errorf("dynkey reload: %w", err)
+			}
+			log.Printf("[tcplistener] dynkey reloaded: rotation=%ds tolerance=%d",
+				l.dynKey.RotationSeconds(), l.dynKey.ToleranceBuckets())
+		}
+	}
+
+	// 限流参数
+	if cfg.RateLimitPerSec != nil || cfg.RateLimitBurst != nil {
+		l.mu.Lock()
+		if cfg.RateLimitPerSec != nil {
+			l.cfg.RateLimitPerSec = *cfg.RateLimitPerSec
+		}
+		if cfg.RateLimitBurst != nil {
+			l.cfg.RateLimitBurst = *cfg.RateLimitBurst
+		}
+		l.limiter = NewClientRateLimiter(l.cfg.RateLimitPerSec, l.cfg.RateLimitBurst)
+		l.mu.Unlock()
+		log.Printf("[tcplistener] rate limiter reloaded: per_sec=%d burst=%d",
+			l.cfg.RateLimitPerSec, l.cfg.RateLimitBurst)
+	}
+
+	return nil
+}
+
+// ReloadFromInterface 实现 reload.Reloadable 接口
+func (l *Listener) ReloadFromInterface(cfg interface{}) error {
+	if cfg == nil {
+		return nil
+	}
+	lCfg, ok := cfg.(ListenerReloadConfig)
+	if !ok {
+		return fmt.Errorf("tcplistener: invalid config type %T", cfg)
+	}
+	return l.Reload(lCfg)
+}
+
+// ReloadName 实现 reload.Reloadable 接口
+func (l *Listener) ReloadName() string { return "tcplistener" }

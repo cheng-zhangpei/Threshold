@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"Threshold/pkg/storage"
@@ -126,4 +127,87 @@ func (s *Store) Verify(username, password string) error {
 		return fmt.Errorf("admin credentials not found")
 	}
 	return bcrypt.CompareHashAndPassword(storedHash, []byte(password))
+}
+
+// ============================================================
+// 设备认证模式管理
+// ============================================================
+
+const deviceAuthBucket = "device_auth"
+
+// DeviceAuthRecord 设备认证模式记录
+type DeviceAuthRecord struct {
+	UUID     string `json:"uuid"`
+	AuthMode string `json:"auth_mode"` // "mtls" 或 "dynamic_key"
+}
+
+// SetDeviceAuthMode 设置设备的认证模式
+func (s *Store) SetDeviceAuthMode(uuid string, authMode string) error {
+	if authMode != "mtls" && authMode != "dynamic_key" {
+		return fmt.Errorf("invalid auth mode %q (must be 'mtls' or 'dynamic_key')", authMode)
+	}
+	record := DeviceAuthRecord{
+		UUID:     uuid,
+		AuthMode: authMode,
+	}
+	data := []byte(fmt.Sprintf(`{"uuid":"%s","auth_mode":"%s"}`, record.UUID, record.AuthMode))
+	return s.store.Update(func(tx storage.Tx) error {
+		return tx.Put(deviceAuthBucket, []byte("auth:"+uuid), data)
+	})
+}
+
+// GetDeviceAuthMode 获取设备的认证模式，不存在时返回 "mtls"（默认）
+func (s *Store) GetDeviceAuthMode(uuid string) string {
+	var mode string
+	s.store.View(func(tx storage.Tx) error {
+		v, err := tx.Get(deviceAuthBucket, []byte("auth:"+uuid))
+		if err != nil || v == nil {
+			return nil
+		}
+		// 简单解析 JSON
+		mode = parseAuthMode(v)
+		return nil
+	})
+	if mode == "" {
+		return "mtls"
+	}
+	return mode
+}
+
+// ListDeviceAuthModes 列出所有设备的认证模式
+func (s *Store) ListDeviceAuthModes() []DeviceAuthRecord {
+	var records []DeviceAuthRecord
+	s.store.View(func(tx storage.Tx) error {
+		return tx.ForEach(deviceAuthBucket, func(k, v []byte) error {
+			mode := parseAuthMode(v)
+			uuid := string(k)
+			uuid = strings.TrimPrefix(uuid, "auth:")
+			if uuid != "" {
+				records = append(records, DeviceAuthRecord{UUID: uuid, AuthMode: mode})
+			}
+			return nil
+		})
+	})
+	return records
+}
+
+// parseAuthMode 从 JSON 数据中提取 auth_mode 字段（简单解析）
+func parseAuthMode(data []byte) string {
+	s := string(data)
+	// 查找 "auth_mode":"xxx"
+	idx := strings.Index(s, "auth_mode")
+	if idx < 0 {
+		return ""
+	}
+	s = s[idx+len("auth_mode"):]
+	// 跳过 ":" 和空格
+	for len(s) > 0 && (s[0] == ':' || s[0] == ' ' || s[0] == '"') {
+		s = s[1:]
+	}
+	// 读取值直到 "
+	end := strings.Index(s, "")
+	if end < 0 {
+		end = len(s)
+	}
+	return s[:end]
 }

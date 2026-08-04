@@ -1274,6 +1274,602 @@ func (x *ReloadSecurityRuntimeResponse) GetReloadedAt() int64 {
 	return 0
 }
 
+type SetDeviceAuthModeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`                             // admin JWT token
+	DeviceUuid    string                 `protobuf:"bytes,2,opt,name=device_uuid,json=deviceUuid,proto3" json:"device_uuid,omitempty"` // device UUID
+	AuthMode      string                 `protobuf:"bytes,3,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`       // "mtls" or "dynamic_key"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetDeviceAuthModeRequest) Reset() {
+	*x = SetDeviceAuthModeRequest{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDeviceAuthModeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDeviceAuthModeRequest) ProtoMessage() {}
+
+func (x *SetDeviceAuthModeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDeviceAuthModeRequest.ProtoReflect.Descriptor instead.
+func (*SetDeviceAuthModeRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *SetDeviceAuthModeRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *SetDeviceAuthModeRequest) GetDeviceUuid() string {
+	if x != nil {
+		return x.DeviceUuid
+	}
+	return ""
+}
+
+func (x *SetDeviceAuthModeRequest) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
+}
+
+type SetDeviceAuthModeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetDeviceAuthModeResponse) Reset() {
+	*x = SetDeviceAuthModeResponse{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDeviceAuthModeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDeviceAuthModeResponse) ProtoMessage() {}
+
+func (x *SetDeviceAuthModeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDeviceAuthModeResponse.ProtoReflect.Descriptor instead.
+func (*SetDeviceAuthModeResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *SetDeviceAuthModeResponse) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *SetDeviceAuthModeResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type GetDeviceAuthModeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	DeviceUuid    string                 `protobuf:"bytes,2,opt,name=device_uuid,json=deviceUuid,proto3" json:"device_uuid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDeviceAuthModeRequest) Reset() {
+	*x = GetDeviceAuthModeRequest{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDeviceAuthModeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDeviceAuthModeRequest) ProtoMessage() {}
+
+func (x *GetDeviceAuthModeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDeviceAuthModeRequest.ProtoReflect.Descriptor instead.
+func (*GetDeviceAuthModeRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *GetDeviceAuthModeRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *GetDeviceAuthModeRequest) GetDeviceUuid() string {
+	if x != nil {
+		return x.DeviceUuid
+	}
+	return ""
+}
+
+type GetDeviceAuthModeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceUuid    string                 `protobuf:"bytes,1,opt,name=device_uuid,json=deviceUuid,proto3" json:"device_uuid,omitempty"`
+	AuthMode      string                 `protobuf:"bytes,2,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDeviceAuthModeResponse) Reset() {
+	*x = GetDeviceAuthModeResponse{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDeviceAuthModeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDeviceAuthModeResponse) ProtoMessage() {}
+
+func (x *GetDeviceAuthModeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDeviceAuthModeResponse.ProtoReflect.Descriptor instead.
+func (*GetDeviceAuthModeResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *GetDeviceAuthModeResponse) GetDeviceUuid() string {
+	if x != nil {
+		return x.DeviceUuid
+	}
+	return ""
+}
+
+func (x *GetDeviceAuthModeResponse) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
+}
+
+type ListDeviceAuthModesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDeviceAuthModesRequest) Reset() {
+	*x = ListDeviceAuthModesRequest{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDeviceAuthModesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDeviceAuthModesRequest) ProtoMessage() {}
+
+func (x *ListDeviceAuthModesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDeviceAuthModesRequest.ProtoReflect.Descriptor instead.
+func (*ListDeviceAuthModesRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *ListDeviceAuthModesRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+type DeviceAuthModeInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceUuid    string                 `protobuf:"bytes,1,opt,name=device_uuid,json=deviceUuid,proto3" json:"device_uuid,omitempty"`
+	AuthMode      string                 `protobuf:"bytes,2,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceAuthModeInfo) Reset() {
+	*x = DeviceAuthModeInfo{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceAuthModeInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceAuthModeInfo) ProtoMessage() {}
+
+func (x *DeviceAuthModeInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceAuthModeInfo.ProtoReflect.Descriptor instead.
+func (*DeviceAuthModeInfo) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *DeviceAuthModeInfo) GetDeviceUuid() string {
+	if x != nil {
+		return x.DeviceUuid
+	}
+	return ""
+}
+
+func (x *DeviceAuthModeInfo) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
+}
+
+type ListDeviceAuthModesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Devices       []*DeviceAuthModeInfo  `protobuf:"bytes,1,rep,name=devices,proto3" json:"devices,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDeviceAuthModesResponse) Reset() {
+	*x = ListDeviceAuthModesResponse{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDeviceAuthModesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDeviceAuthModesResponse) ProtoMessage() {}
+
+func (x *ListDeviceAuthModesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDeviceAuthModesResponse.ProtoReflect.Descriptor instead.
+func (*ListDeviceAuthModesResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *ListDeviceAuthModesResponse) GetDevices() []*DeviceAuthModeInfo {
+	if x != nil {
+		return x.Devices
+	}
+	return nil
+}
+
+type ReloadServerConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`                             // admin JWT token
+	ConfigPath    string                 `protobuf:"bytes,2,opt,name=config_path,json=configPath,proto3" json:"config_path,omitempty"` // optional: override config path
+	Modules       []string               `protobuf:"bytes,3,rep,name=modules,proto3" json:"modules,omitempty"`                         // optional: specific modules to reload
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReloadServerConfigRequest) Reset() {
+	*x = ReloadServerConfigRequest{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReloadServerConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReloadServerConfigRequest) ProtoMessage() {}
+
+func (x *ReloadServerConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReloadServerConfigRequest.ProtoReflect.Descriptor instead.
+func (*ReloadServerConfigRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *ReloadServerConfigRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *ReloadServerConfigRequest) GetConfigPath() string {
+	if x != nil {
+		return x.ConfigPath
+	}
+	return ""
+}
+
+func (x *ReloadServerConfigRequest) GetModules() []string {
+	if x != nil {
+		return x.Modules
+	}
+	return nil
+}
+
+type ReloadServerConfigResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Version       int64                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`     // config version after reload
+	Timestamp     int64                  `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"` // reload completion time (UnixMilli)
+	Took          string                 `protobuf:"bytes,5,opt,name=took,proto3" json:"took,omitempty"`            // reload duration
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReloadServerConfigResponse) Reset() {
+	*x = ReloadServerConfigResponse{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReloadServerConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReloadServerConfigResponse) ProtoMessage() {}
+
+func (x *ReloadServerConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReloadServerConfigResponse.ProtoReflect.Descriptor instead.
+func (*ReloadServerConfigResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *ReloadServerConfigResponse) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *ReloadServerConfigResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *ReloadServerConfigResponse) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *ReloadServerConfigResponse) GetTimestamp() int64 {
+	if x != nil {
+		return x.Timestamp
+	}
+	return 0
+}
+
+func (x *ReloadServerConfigResponse) GetTook() string {
+	if x != nil {
+		return x.Took
+	}
+	return ""
+}
+
+type GetReloadStatusRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetReloadStatusRequest) Reset() {
+	*x = GetReloadStatusRequest{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetReloadStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetReloadStatusRequest) ProtoMessage() {}
+
+func (x *GetReloadStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetReloadStatusRequest.ProtoReflect.Descriptor instead.
+func (*GetReloadStatusRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *GetReloadStatusRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+type GetReloadStatusResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       int64                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`                         // current config version
+	LastReload    int64                  `protobuf:"varint,2,opt,name=last_reload,json=lastReload,proto3" json:"last_reload,omitempty"` // last reload time (UnixMilli)
+	CfgPath       string                 `protobuf:"bytes,3,opt,name=cfg_path,json=cfgPath,proto3" json:"cfg_path,omitempty"`           // config file path
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetReloadStatusResponse) Reset() {
+	*x = GetReloadStatusResponse{}
+	mi := &file_pkg_proto_proxy_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetReloadStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetReloadStatusResponse) ProtoMessage() {}
+
+func (x *GetReloadStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_proxy_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetReloadStatusResponse.ProtoReflect.Descriptor instead.
+func (*GetReloadStatusResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_proxy_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *GetReloadStatusResponse) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *GetReloadStatusResponse) GetLastReload() int64 {
+	if x != nil {
+		return x.LastReload
+	}
+	return 0
+}
+
+func (x *GetReloadStatusResponse) GetCfgPath() string {
+	if x != nil {
+		return x.CfgPath
+	}
+	return ""
+}
+
 var File_pkg_proto_proxy_proto protoreflect.FileDescriptor
 
 const file_pkg_proto_proxy_proto_rawDesc = "" +
@@ -1368,12 +1964,54 @@ const file_pkg_proto_proxy_proto_rawDesc = "" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1f\n" +
 	"\vreloaded_at\x18\x03 \x01(\x03R\n" +
-	"reloadedAt*@\n" +
+	"reloadedAt\"n\n" +
+	"\x18SetDeviceAuthModeRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1f\n" +
+	"\vdevice_uuid\x18\x02 \x01(\tR\n" +
+	"deviceUuid\x12\x1b\n" +
+	"\tauth_mode\x18\x03 \x01(\tR\bauthMode\"M\n" +
+	"\x19SetDeviceAuthModeResponse\x12\x18\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"Q\n" +
+	"\x18GetDeviceAuthModeRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1f\n" +
+	"\vdevice_uuid\x18\x02 \x01(\tR\n" +
+	"deviceUuid\"Y\n" +
+	"\x19GetDeviceAuthModeResponse\x12\x1f\n" +
+	"\vdevice_uuid\x18\x01 \x01(\tR\n" +
+	"deviceUuid\x12\x1b\n" +
+	"\tauth_mode\x18\x02 \x01(\tR\bauthMode\"2\n" +
+	"\x1aListDeviceAuthModesRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"R\n" +
+	"\x12DeviceAuthModeInfo\x12\x1f\n" +
+	"\vdevice_uuid\x18\x01 \x01(\tR\n" +
+	"deviceUuid\x12\x1b\n" +
+	"\tauth_mode\x18\x02 \x01(\tR\bauthMode\"R\n" +
+	"\x1bListDeviceAuthModesResponse\x123\n" +
+	"\adevices\x18\x01 \x03(\v2\x19.proxy.DeviceAuthModeInfoR\adevices\"l\n" +
+	"\x19ReloadServerConfigRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1f\n" +
+	"\vconfig_path\x18\x02 \x01(\tR\n" +
+	"configPath\x12\x18\n" +
+	"\amodules\x18\x03 \x03(\tR\amodules\"\x9a\x01\n" +
+	"\x1aReloadServerConfigResponse\x12\x18\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x03R\aversion\x12\x1c\n" +
+	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\x12\x12\n" +
+	"\x04took\x18\x05 \x01(\tR\x04took\".\n" +
+	"\x16GetReloadStatusRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"o\n" +
+	"\x17GetReloadStatusResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x03R\aversion\x12\x1f\n" +
+	"\vlast_reload\x18\x02 \x01(\x03R\n" +
+	"lastReload\x12\x19\n" +
+	"\bcfg_path\x18\x03 \x01(\tR\acfgPath*@\n" +
 	"\x06Status\x12\x06\n" +
 	"\x02OK\x10\x00\x12\v\n" +
 	"\aBLOCKED\x10\x01\x12\x0f\n" +
 	"\vBLACKLISTED\x10\x02\x12\x10\n" +
-	"\fRATE_LIMITED\x10\x032\x9d\x06\n" +
+	"\fRATE_LIMITED\x10\x032\xd8\t\n" +
 	"\rSecurityProxy\x12<\n" +
 	"\vProxyStream\x12\x13.proxy.ProxyRequest\x1a\x14.proxy.ProxyResponse(\x010\x01\x12B\n" +
 	"\x13EstablishConnection\x12\x15.proxy.ConnectionInit\x1a\x14.proxy.ConnectionAck\x12:\n" +
@@ -1386,7 +2024,12 @@ const file_pkg_proto_proxy_proto_rawDesc = "" +
 	"\n" +
 	"LoginAdmin\x12\x18.proxy.LoginAdminRequest\x1a\x19.proxy.LoginAdminResponse\x12>\n" +
 	"\tInitAdmin\x12\x17.proxy.InitAdminRequest\x1a\x18.proxy.InitAdminResponse\x12b\n" +
-	"\x15ReloadSecurityRuntime\x12#.proxy.ReloadSecurityRuntimeRequest\x1a$.proxy.ReloadSecurityRuntimeResponseB\x18Z\x16Threshold/pkg/proto/pbb\x06proto3"
+	"\x15ReloadSecurityRuntime\x12#.proxy.ReloadSecurityRuntimeRequest\x1a$.proxy.ReloadSecurityRuntimeResponse\x12V\n" +
+	"\x11SetDeviceAuthMode\x12\x1f.proxy.SetDeviceAuthModeRequest\x1a .proxy.SetDeviceAuthModeResponse\x12V\n" +
+	"\x11GetDeviceAuthMode\x12\x1f.proxy.GetDeviceAuthModeRequest\x1a .proxy.GetDeviceAuthModeResponse\x12\\\n" +
+	"\x13ListDeviceAuthModes\x12!.proxy.ListDeviceAuthModesRequest\x1a\".proxy.ListDeviceAuthModesResponse\x12Y\n" +
+	"\x12ReloadServerConfig\x12 .proxy.ReloadServerConfigRequest\x1a!.proxy.ReloadServerConfigResponse\x12P\n" +
+	"\x0fGetReloadStatus\x12\x1d.proxy.GetReloadStatusRequest\x1a\x1e.proxy.GetReloadStatusResponseB\x18Z\x16Threshold/pkg/proto/pbb\x06proto3"
 
 var (
 	file_pkg_proto_proxy_proto_rawDescOnce sync.Once
@@ -1401,7 +2044,7 @@ func file_pkg_proto_proxy_proto_rawDescGZIP() []byte {
 }
 
 var file_pkg_proto_proxy_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_pkg_proto_proxy_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_pkg_proto_proxy_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_pkg_proto_proxy_proto_goTypes = []any{
 	(Status)(0),                           // 0: proxy.Status
 	(*ProxyRequest)(nil),                  // 1: proxy.ProxyRequest
@@ -1423,43 +2066,65 @@ var file_pkg_proto_proxy_proto_goTypes = []any{
 	(*LoginAdminResponse)(nil),            // 17: proxy.LoginAdminResponse
 	(*ReloadSecurityRuntimeRequest)(nil),  // 18: proxy.ReloadSecurityRuntimeRequest
 	(*ReloadSecurityRuntimeResponse)(nil), // 19: proxy.ReloadSecurityRuntimeResponse
-	nil,                                   // 20: proxy.ProxyRequest.MetadataEntry
-	(*PullRequest)(nil),                   // 21: proxy.PullRequest
-	(*NotifyRequest)(nil),                 // 22: proxy.NotifyRequest
-	(*ApprovedMessage)(nil),               // 23: proxy.ApprovedMessage
-	(*NotifyEvent)(nil),                   // 24: proxy.NotifyEvent
+	(*SetDeviceAuthModeRequest)(nil),      // 20: proxy.SetDeviceAuthModeRequest
+	(*SetDeviceAuthModeResponse)(nil),     // 21: proxy.SetDeviceAuthModeResponse
+	(*GetDeviceAuthModeRequest)(nil),      // 22: proxy.GetDeviceAuthModeRequest
+	(*GetDeviceAuthModeResponse)(nil),     // 23: proxy.GetDeviceAuthModeResponse
+	(*ListDeviceAuthModesRequest)(nil),    // 24: proxy.ListDeviceAuthModesRequest
+	(*DeviceAuthModeInfo)(nil),            // 25: proxy.DeviceAuthModeInfo
+	(*ListDeviceAuthModesResponse)(nil),   // 26: proxy.ListDeviceAuthModesResponse
+	(*ReloadServerConfigRequest)(nil),     // 27: proxy.ReloadServerConfigRequest
+	(*ReloadServerConfigResponse)(nil),    // 28: proxy.ReloadServerConfigResponse
+	(*GetReloadStatusRequest)(nil),        // 29: proxy.GetReloadStatusRequest
+	(*GetReloadStatusResponse)(nil),       // 30: proxy.GetReloadStatusResponse
+	nil,                                   // 31: proxy.ProxyRequest.MetadataEntry
+	(*PullRequest)(nil),                   // 32: proxy.PullRequest
+	(*NotifyRequest)(nil),                 // 33: proxy.NotifyRequest
+	(*ApprovedMessage)(nil),               // 34: proxy.ApprovedMessage
+	(*NotifyEvent)(nil),                   // 35: proxy.NotifyEvent
 }
 var file_pkg_proto_proxy_proto_depIdxs = []int32{
-	20, // 0: proxy.ProxyRequest.metadata:type_name -> proxy.ProxyRequest.MetadataEntry
+	31, // 0: proxy.ProxyRequest.metadata:type_name -> proxy.ProxyRequest.MetadataEntry
 	0,  // 1: proxy.ProxyResponse.status:type_name -> proxy.Status
 	12, // 2: proxy.ListDevicesResponse.devices:type_name -> proxy.DeviceInfo
-	1,  // 3: proxy.SecurityProxy.ProxyStream:input_type -> proxy.ProxyRequest
-	3,  // 4: proxy.SecurityProxy.EstablishConnection:input_type -> proxy.ConnectionInit
-	5,  // 5: proxy.SecurityProxy.CloseConnection:input_type -> proxy.ConnectionClose
-	21, // 6: proxy.SecurityProxy.PullApproved:input_type -> proxy.PullRequest
-	22, // 7: proxy.SecurityProxy.SubscribeNotify:input_type -> proxy.NotifyRequest
-	7,  // 8: proxy.SecurityProxy.RegisterDevice:input_type -> proxy.RegisterDeviceRequest
-	9,  // 9: proxy.SecurityProxy.UnregisterDevice:input_type -> proxy.UnregisterDeviceRequest
-	11, // 10: proxy.SecurityProxy.ListDevices:input_type -> proxy.ListDevicesRequest
-	16, // 11: proxy.SecurityProxy.LoginAdmin:input_type -> proxy.LoginAdminRequest
-	14, // 12: proxy.SecurityProxy.InitAdmin:input_type -> proxy.InitAdminRequest
-	18, // 13: proxy.SecurityProxy.ReloadSecurityRuntime:input_type -> proxy.ReloadSecurityRuntimeRequest
-	2,  // 14: proxy.SecurityProxy.ProxyStream:output_type -> proxy.ProxyResponse
-	4,  // 15: proxy.SecurityProxy.EstablishConnection:output_type -> proxy.ConnectionAck
-	6,  // 16: proxy.SecurityProxy.CloseConnection:output_type -> proxy.CloseAck
-	23, // 17: proxy.SecurityProxy.PullApproved:output_type -> proxy.ApprovedMessage
-	24, // 18: proxy.SecurityProxy.SubscribeNotify:output_type -> proxy.NotifyEvent
-	8,  // 19: proxy.SecurityProxy.RegisterDevice:output_type -> proxy.RegisterDeviceResponse
-	10, // 20: proxy.SecurityProxy.UnregisterDevice:output_type -> proxy.UnregisterDeviceResponse
-	13, // 21: proxy.SecurityProxy.ListDevices:output_type -> proxy.ListDevicesResponse
-	17, // 22: proxy.SecurityProxy.LoginAdmin:output_type -> proxy.LoginAdminResponse
-	15, // 23: proxy.SecurityProxy.InitAdmin:output_type -> proxy.InitAdminResponse
-	19, // 24: proxy.SecurityProxy.ReloadSecurityRuntime:output_type -> proxy.ReloadSecurityRuntimeResponse
-	14, // [14:25] is the sub-list for method output_type
-	3,  // [3:14] is the sub-list for method input_type
-	3,  // [3:3] is the sub-list for extension type_name
-	3,  // [3:3] is the sub-list for extension extendee
-	0,  // [0:3] is the sub-list for field type_name
+	25, // 3: proxy.ListDeviceAuthModesResponse.devices:type_name -> proxy.DeviceAuthModeInfo
+	1,  // 4: proxy.SecurityProxy.ProxyStream:input_type -> proxy.ProxyRequest
+	3,  // 5: proxy.SecurityProxy.EstablishConnection:input_type -> proxy.ConnectionInit
+	5,  // 6: proxy.SecurityProxy.CloseConnection:input_type -> proxy.ConnectionClose
+	32, // 7: proxy.SecurityProxy.PullApproved:input_type -> proxy.PullRequest
+	33, // 8: proxy.SecurityProxy.SubscribeNotify:input_type -> proxy.NotifyRequest
+	7,  // 9: proxy.SecurityProxy.RegisterDevice:input_type -> proxy.RegisterDeviceRequest
+	9,  // 10: proxy.SecurityProxy.UnregisterDevice:input_type -> proxy.UnregisterDeviceRequest
+	11, // 11: proxy.SecurityProxy.ListDevices:input_type -> proxy.ListDevicesRequest
+	16, // 12: proxy.SecurityProxy.LoginAdmin:input_type -> proxy.LoginAdminRequest
+	14, // 13: proxy.SecurityProxy.InitAdmin:input_type -> proxy.InitAdminRequest
+	18, // 14: proxy.SecurityProxy.ReloadSecurityRuntime:input_type -> proxy.ReloadSecurityRuntimeRequest
+	20, // 15: proxy.SecurityProxy.SetDeviceAuthMode:input_type -> proxy.SetDeviceAuthModeRequest
+	22, // 16: proxy.SecurityProxy.GetDeviceAuthMode:input_type -> proxy.GetDeviceAuthModeRequest
+	24, // 17: proxy.SecurityProxy.ListDeviceAuthModes:input_type -> proxy.ListDeviceAuthModesRequest
+	27, // 18: proxy.SecurityProxy.ReloadServerConfig:input_type -> proxy.ReloadServerConfigRequest
+	29, // 19: proxy.SecurityProxy.GetReloadStatus:input_type -> proxy.GetReloadStatusRequest
+	2,  // 20: proxy.SecurityProxy.ProxyStream:output_type -> proxy.ProxyResponse
+	4,  // 21: proxy.SecurityProxy.EstablishConnection:output_type -> proxy.ConnectionAck
+	6,  // 22: proxy.SecurityProxy.CloseConnection:output_type -> proxy.CloseAck
+	34, // 23: proxy.SecurityProxy.PullApproved:output_type -> proxy.ApprovedMessage
+	35, // 24: proxy.SecurityProxy.SubscribeNotify:output_type -> proxy.NotifyEvent
+	8,  // 25: proxy.SecurityProxy.RegisterDevice:output_type -> proxy.RegisterDeviceResponse
+	10, // 26: proxy.SecurityProxy.UnregisterDevice:output_type -> proxy.UnregisterDeviceResponse
+	13, // 27: proxy.SecurityProxy.ListDevices:output_type -> proxy.ListDevicesResponse
+	17, // 28: proxy.SecurityProxy.LoginAdmin:output_type -> proxy.LoginAdminResponse
+	15, // 29: proxy.SecurityProxy.InitAdmin:output_type -> proxy.InitAdminResponse
+	19, // 30: proxy.SecurityProxy.ReloadSecurityRuntime:output_type -> proxy.ReloadSecurityRuntimeResponse
+	21, // 31: proxy.SecurityProxy.SetDeviceAuthMode:output_type -> proxy.SetDeviceAuthModeResponse
+	23, // 32: proxy.SecurityProxy.GetDeviceAuthMode:output_type -> proxy.GetDeviceAuthModeResponse
+	26, // 33: proxy.SecurityProxy.ListDeviceAuthModes:output_type -> proxy.ListDeviceAuthModesResponse
+	28, // 34: proxy.SecurityProxy.ReloadServerConfig:output_type -> proxy.ReloadServerConfigResponse
+	30, // 35: proxy.SecurityProxy.GetReloadStatus:output_type -> proxy.GetReloadStatusResponse
+	20, // [20:36] is the sub-list for method output_type
+	4,  // [4:20] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_pkg_proto_proxy_proto_init() }
@@ -1475,7 +2140,7 @@ func file_pkg_proto_proxy_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_proto_proxy_proto_rawDesc), len(file_pkg_proto_proxy_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   20,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

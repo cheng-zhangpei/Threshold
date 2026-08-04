@@ -19,6 +19,7 @@ import (
 
 	"Threshold/pkg/config"
 	pb "Threshold/pkg/proto/pb"
+	"Threshold/pkg/reload"
 	"Threshold/server/alert"
 	"Threshold/server/decision"
 	"Threshold/server/fingerprint"
@@ -48,6 +49,7 @@ func New(
 	grpcCreds credentials.TransportCredentials,
 	rt security.Runtime,
 	cfgPath string,
+	reloader *reload.GlobalReloader,
 ) (*Server, error) {
 	var opts []grpc.ServerOption
 
@@ -88,7 +90,7 @@ func New(
 		log.Println("Admin already initialized.")
 	}
 
-	handler := NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, portraitStore, waiter, dm, adminStore, tokenStore, rt, cfgPath)
+	handler := NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, portraitStore, waiter, dm, adminStore, tokenStore, rt, cfgPath, reloader)
 	pb.RegisterSecurityProxyServer(grpcServer, handler)
 
 	listener, err := net.Listen("tcp", cfg.GRPC.ListenAddr)
