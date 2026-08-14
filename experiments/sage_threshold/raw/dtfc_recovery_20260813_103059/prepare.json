@@ -1,0 +1,10 @@
+{
+ "backend_request_delta": 1,
+ "expected": "ALLOW",
+ "generated_at": "2026-08-13T10:31:04.5395883+08:00",
+ "observed": "ALLOW",
+ "passed": true,
+ "phase": "prepare",
+ "reason": "",
+ "schema_version": "sage-dtfc-recovery-phase-v1"
+}

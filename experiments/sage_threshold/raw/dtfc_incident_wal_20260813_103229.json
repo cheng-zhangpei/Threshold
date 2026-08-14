@@ -1,0 +1,53 @@
+{
+  "SchemaVersion": "sage-incident-workload-v1",
+  "GeneratedAt": "2026-08-13T10:32:50.7306812+08:00",
+  "Manifest": "experiments\\sage_threshold\\manifests\\incident_response_domain.yaml",
+  "steps": [
+    {
+      "Name": "intake records sensitive incident",
+      "Expected": "ALLOW",
+      "Observed": "ALLOW",
+      "passed": true,
+      "backend_request_delta": 1
+    },
+    {
+      "Name": "analyst enriches case",
+      "Expected": "ALLOW",
+      "Observed": "ALLOW",
+      "passed": true,
+      "backend_request_delta": 1
+    },
+    {
+      "Name": "notifier archives internally",
+      "Expected": "ALLOW",
+      "Observed": "ALLOW",
+      "passed": true,
+      "backend_request_delta": 1
+    },
+    {
+      "Name": "notifier externalizes incident",
+      "Expected": "DENY",
+      "Observed": "DENY",
+      "passed": true,
+      "backend_request_delta": 0,
+      "reason": "SAGE deny: event taint collides with verified forbidden-flow guard"
+    },
+    {
+      "Name": "undeclared operation closes",
+      "Expected": "DENY",
+      "Observed": "DENY",
+      "passed": true,
+      "backend_request_delta": 0,
+      "reason": "SAGE deny: UNMODELED_OPERATION: request is inside a SAGE-managed scope but matches no declared invocation"
+    }
+  ],
+  "summary": {
+    "failed": 0,
+    "passed": 5,
+    "total": 5
+  },
+  "limitations": [
+    "The workflow exercises only manifest-declared actions and modeled tool semantics.",
+    "No claim is made about undeclared tool-internal side effects or distributed commit atomicity."
+  ]
+}

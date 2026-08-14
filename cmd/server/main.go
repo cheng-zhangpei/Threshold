@@ -4,7 +4,10 @@ import (
 	"Threshold/pkg/dynkey"
 	"Threshold/pkg/pki"
 	"Threshold/pkg/reload"
+	"Threshold/pkg/sharding"
 	"Threshold/pkg/waiter"
+	servernode "Threshold/server/node"
+	"Threshold/server/region"
 	"Threshold/server/router/router_v1"
 	"Threshold/server/router/router_v2"
 	"Threshold/server/security"
@@ -159,7 +162,8 @@ func main() {
 		log.Println("gRPC server: no TLS (dev mode)")
 	}
 
-	// --- Security Runtime (created early for gRPC + tcp_listener) ---
+	// Security Runtime 是 Node 级共享资源。先于 Node 创建，随后把所有权交给
+	// Node，避免每个 Region 分别创建 Router、Adapter 和连接池。
 	var secRuntime security.Runtime
 	if cfg.SecurityRuntime.Enabled {
 		rt, rtErr := security.NewRuntime(cfg.SecurityRuntime.ToSecurityRuntimeConfig())
@@ -167,13 +171,55 @@ func main() {
 			log.Fatalf("security runtime: %v", rtErr)
 		}
 		secRuntime = rt
-		log.Println("security runtime enabled")
+		log.Println("[security_runtime] initialized: enabled=true")
+		if aware, ok := rt.(security.SidecarAware); ok {
+			for _, registered := range aware.Sidecars() {
+				log.Printf("[security_runtime] sidecar registered: name=%s type=%s stage=%s enabled=%t fail_closed=%t endpoint=%s timeout_ms=%d",
+					registered.Name, registered.Type, registered.Stage, registered.Enabled,
+					registered.FailClosed, registered.Endpoint, registered.TimeoutMS)
+			}
+		}
+		if aware, ok := rt.(security.SAGEDomainAware); ok {
+			for _, domain := range aware.SAGEDomains() {
+				log.Printf("[security_runtime] SAGE domain loaded: id=%s state=%s app_id=%s path_prefix=%s sidecar=%s domain_version=%s manifest=%s",
+					domain.ID, domain.State, domain.AppID, domain.PathPrefix, domain.Sidecar,
+					domain.DomainVersion, domain.Manifest)
+			}
+		}
 	}
+
+	// 单 Region 兼容装配仍复用原 fingerprint.Tree 和 Bolt/WAL，只在其上增加
+	// Resolver → Region → Node 边界，为将来替换 RaftRegion 固化调用方向。
+	resolver := sharding.NewSingleRegionResolver()
+	localRegion, err := region.NewLocalRegion(resolver.Descriptor(), fpTree)
+	if err != nil {
+		log.Fatalf("local region: %v", err)
+	}
+	nodeID := cfg.Distributed.NodeID
+	if nodeID == "" {
+		// 非分布式模式不要求用户配置持久 NodeID；本地稳定占位值只用于日志
+		// 和错误上下文，不参与任何集群成员关系。
+		nodeID = "local-node"
+	}
+	thresholdNode, err := servernode.New(
+		servernode.Config{NodeID: nodeID},
+		resolver,
+		[]region.Store{localRegion},
+		secRuntime,
+	)
+	if err != nil {
+		log.Fatalf("node: %v", err)
+	}
+	// Node 是共享 SR 的唯一生命周期所有者，必须晚于 Listener/gRPC 停止释放。
+	defer thresholdNode.Close()
+	log.Printf("[node] initialized: node_id=%s region=%d slots=[%d,%d) epoch=%d distributed=%v",
+		thresholdNode.ID(), resolver.Descriptor().RegionID, resolver.Descriptor().StartSlot,
+		resolver.Descriptor().EndSlot, resolver.Descriptor().Epoch, cfg.Distributed.Enabled)
 
 	// --- Global Reloader ---
 	reloader := reload.NewGlobalReloader(cfgPath)
 
-	grpcServer, err := servergrpc.New(cfg, fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, store, grpcCreds, secRuntime, cfgPath, reloader)
+	grpcServer, err := servergrpc.New(cfg, fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, store, grpcCreds, thresholdNode.Runtime(), cfgPath, reloader)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "grpc server: %v\n", err)
 		os.Exit(1)
@@ -190,6 +236,8 @@ func main() {
 	// ═══════════════════════════════════════════════════════
 	//  Mode 3: 直连模式 (Direct Connect)
 	// ═══════════════════════════════════════════════════════
+	var tcpListener *tcplistener.Listener
+	var tcpListenerErr <-chan error
 	if cfg.DirectConnect.Enabled {
 		dc := cfg.DirectConnect
 
@@ -236,24 +284,38 @@ func main() {
 				log.Printf("[dynkey] initialized: rotation=%ds tolerance=%d", dynKeyMgr.RotationSeconds(), dynKeyMgr.ToleranceBuckets())
 			}
 		}
-		tcpListener := tcplistener.New(
+		tcpListener = tcplistener.New(
 			tcpCfg, fpTree, alertQueue,
 			tcplistener.Deps{
 				Router:   r2,
 				Engine:   engine,
 				Portrait: ps,
-				Runtime:  secRuntime,
+				Node:     thresholdNode,
+				Runtime:  thresholdNode.Runtime(),
 				DynKey:   dynKeyMgr,
 			},
 		)
 
-		go func() {
+		startErr := make(chan error, 1)
+		tcpListenerErr = startErr
+		go func(listener *tcplistener.Listener) {
 			log.Printf("Threshold direct-connect starting on %s\n", tcpCfg.ListenAddr)
-			if err := tcpListener.Start(); err != nil {
-				fmt.Fprintf(os.Stderr, "tcplistener error: %v\n", err)
-				log.Printf("[tcplistener] FAILED: %v", err)
+			startErr <- listener.Start()
+		}(tcpListener)
+
+		select {
+		case <-tcpListener.Ready():
+			log.Printf("Threshold direct-connect ready on %s", tcpCfg.ListenAddr)
+		case startErr := <-tcpListenerErr:
+			if startErr == nil {
+				startErr = fmt.Errorf("listener stopped before becoming ready")
 			}
-		}()
+			fmt.Fprintf(os.Stderr, "tcplistener error: %v\n", startErr)
+			log.Printf("[tcplistener] FAILED: %v", startErr)
+			tcpListener.Close()
+			grpcServer.GracefulStop()
+			return
+		}
 	} else {
 		fmt.Println("direct-connect mode disabled")
 	}
@@ -261,8 +323,19 @@ func main() {
 	// --- 等待退出信号 ---
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	select {
+	case <-quit:
+	case listenerErr := <-tcpListenerErr:
+		if listenerErr != nil {
+			log.Printf("[tcplistener] stopped unexpectedly: %v", listenerErr)
+		} else {
+			log.Printf("[tcplistener] stopped unexpectedly")
+		}
+	}
 	fmt.Println("Threshold server shutting down...")
+	if tcpListener != nil {
+		tcpListener.Close()
+	}
 	grpcServer.GracefulStop()
 }
 
@@ -355,6 +428,14 @@ func PrintServerConfig(cfg *config.ServerConfig) {
 	printSection("Security Runtime", []kv{
 		{"Enabled", fmt.Sprintf("%v", cfg.SecurityRuntime.Enabled)},
 		{"Upstream Apps", fmt.Sprintf("%d", len(cfg.SecurityRuntime.Upstream.Apps))},
+	})
+
+	printSection("Node / Single Region", []kv{
+		{"Distributed Enabled", fmt.Sprintf("%v", cfg.Distributed.Enabled)},
+		{"Node ID", cfg.Distributed.NodeID},
+		{"Sharding Mode", cfg.Distributed.Sharding.Mode},
+		{"Hash", cfg.Distributed.Sharding.Hash},
+		{"Slot Count", fmt.Sprintf("%d", cfg.Distributed.Sharding.SlotCount)},
 	})
 
 	// WAL

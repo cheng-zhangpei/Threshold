@@ -1,9 +1,13 @@
 package tcplistener
 
 import (
+	"Threshold/pkg/dynkey"
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -60,6 +64,72 @@ func selfSignedCertFiles(t *testing.T) (certPath, keyPath string) {
 	os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600)
 	keyDER, _ := x509.MarshalECPrivateKey(key)
 	os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0600)
+	return
+}
+
+func mtlsCertFiles(t *testing.T, clientUUID string) (caPath, serverCertPath, serverKeyPath, clientCertPath, clientKeyPath string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Mode3 Test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	issue := func(serial int64, commonName string, usages []x509.ExtKeyUsage, ips []net.IP) ([]byte, []byte) {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: commonName},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  usages,
+			IPAddresses:  ips,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyDER, err := x509.MarshalECPrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	}
+
+	serverCert, serverKey := issue(2, "mode3-server", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, []net.IP{net.IPv4(127, 0, 0, 1)})
+	clientCert, clientKey := issue(3, clientUUID, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil)
+	dir := t.TempDir()
+	write := func(name string, data []byte, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	caPath = write("ca.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0600)
+	serverCertPath = write("server.crt", serverCert, 0600)
+	serverKeyPath = write("server.key", serverKey, 0600)
+	clientCertPath = write("client.crt", clientCert, 0600)
+	clientKeyPath = write("client.key", clientKey, 0600)
 	return
 }
 
@@ -124,16 +194,55 @@ func tlsDial(t *testing.T, addr string) *tls.Conn {
 	return conn
 }
 
+func tlsDialWithClient(t *testing.T, addr, certPath, keyPath string) *tls.Conn {
+	t.Helper()
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := tls.Dial("tcp", addr, &tls.Config{
+		Certificates:       []tls.Certificate{cert},
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		t.Fatalf("tls dial with client certificate: %v", err)
+	}
+	return conn
+}
+
 func startListener(t *testing.T, cfg Config, fp FingerMatcher, alertQ AlertSender) func() {
+	return startListenerWithDeps(t, cfg, fp, alertQ, Deps{})
+}
+
+func startListenerWithDeps(t *testing.T, cfg Config, fp FingerMatcher, alertQ AlertSender, deps Deps) func() {
 	t.Helper()
 	cfg.ApplyDefaults()
 	if fp == nil {
 		fp = &fakeMatcher{matched: true}
 	}
-	l := New(cfg, fp, alertQ, Deps{})
-	go l.Start()
-	time.Sleep(150 * time.Millisecond)
-	return func() { l.Close() }
+	l := New(cfg, fp, alertQ, deps)
+	startErr := make(chan error, 1)
+	go func() { startErr <- l.Start() }()
+	select {
+	case <-l.Ready():
+	case err := <-startErr:
+		l.Close()
+		t.Fatalf("listener start: %v", err)
+	case <-time.After(5 * time.Second):
+		l.Close()
+		t.Fatal("listener readiness timeout")
+	}
+	return func() {
+		l.Close()
+		select {
+		case err := <-startErr:
+			if err != nil {
+				t.Errorf("listener stop: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("listener stop timeout")
+		}
+	}
 }
 
 // startRawBackend 启动一个原始 TCP 后端，handler 处理每个连接
@@ -239,6 +348,265 @@ func TestMode3_BadMagic_Blocked(t *testing.T) {
 	status, _, _ := readRespStatus(conn)
 	if status != StatusBlocked {
 		t.Fatalf("want BLOCKED(0x01) got 0x%02x", status)
+	}
+}
+
+func TestMode3_V3MTLSFailsClosedWithoutClientCA(t *testing.T) {
+	certPath, keyPath := selfSignedCertFiles(t)
+	lp := freePort(t)
+	closeFn := startListener(t, Config{
+		ListenAddr:         fmt.Sprintf("127.0.0.1:%d", lp),
+		CertFile:           certPath,
+		KeyFile:            keyPath,
+		MaxPayloadSize:     1 << 20,
+		RequestReadTimeout: 5 * time.Second,
+	}, nil, nil)
+	defer closeFn()
+
+	packet, err := marshalHandshakeV3(HandshakeV3{
+		Handshake: Handshake{
+			UUID:       "stream-not-enabled",
+			AddrFamily: AddrIPv4,
+			Port:       443,
+			IP:         "127.0.0.1",
+		},
+		AuthMode:             AuthModeMTLS,
+		RequiredCapabilities: CapabilityStreamV1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn := tlsDial(t, fmt.Sprintf("127.0.0.1:%d", lp))
+	defer conn.Close()
+	if err := sendFrame(conn, packet); err != nil {
+		t.Fatal(err)
+	}
+	status, _, err := readRespStatus(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != StatusAuthFailed {
+		t.Fatalf("v3 mTLS without client CA: got 0x%02x, want AUTH_FAILED", status)
+	}
+}
+
+func TestMode3_V3DynamicKeyStreamEndToEnd(t *testing.T) {
+	backendAddr, bPort := startRawBackend(t, func(c net.Conn) {
+		defer c.Close()
+		if _, err := c.Write([]byte("banner\r\n")); err != nil {
+			return
+		}
+		request, err := io.ReadAll(c)
+		if err != nil {
+			return
+		}
+		_, _ = c.Write(append([]byte("echo:"), request...))
+	})
+	_ = backendAddr
+
+	manager := dynkey.NewManagerWithSecret("stream-secret", 60, 1)
+	t.Cleanup(manager.Stop)
+	certPath, keyPath := selfSignedCertFiles(t)
+	lp := freePort(t)
+	closeFn := startListenerWithDeps(t, Config{
+		ListenAddr:     fmt.Sprintf("127.0.0.1:%d", lp),
+		CertFile:       certPath,
+		KeyFile:        keyPath,
+		MaxPayloadSize: 1 << 20,
+		WriteTimeout:   2 * time.Second,
+		DialTimeout:    2 * time.Second,
+	}, nil, nil, Deps{DynKey: manager})
+	defer closeFn()
+
+	uuid := "stream-dynkey"
+	nonce := make([]byte, DynKeyNonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, manager.DeriveKey(uuid, manager.CurrentBucket()))
+	mac.Write(nonce)
+	packet, err := marshalHandshakeV3(HandshakeV3{
+		Handshake: Handshake{
+			UUID:       uuid,
+			AddrFamily: AddrIPv4,
+			Port:       bPort,
+			IP:         "127.0.0.1",
+		},
+		AuthMode:             AuthModeDynKey,
+		RequiredCapabilities: CapabilityStreamV1 | CapabilityHalfClose,
+		OptionalCapabilities: CapabilityErrorDetail,
+		Nonce:                nonce,
+		Token:                mac.Sum(nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn := tlsDial(t, fmt.Sprintf("127.0.0.1:%d", lp))
+	defer conn.Close()
+	if err := sendFrame(conn, packet); err != nil {
+		t.Fatal(err)
+	}
+	status, payload, err := readRespStatus(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != StatusOK {
+		t.Fatalf("handshake status = %d", status)
+	}
+	negotiation, err := parseStreamNegotiation(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if negotiation.SelectedCapabilities&CapabilityHalfClose == 0 {
+		t.Fatal("half-close capability was not selected")
+	}
+
+	status, banner, err := readRespStatus(conn)
+	if err != nil || status != StatusOK || string(banner) != "banner\r\n" {
+		t.Fatalf("proactive data status=%d payload=%q err=%v", status, banner, err)
+	}
+	if err := sendFrame(conn, []byte("part-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendFrame(conn, []byte("-part-2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte{0, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+
+	var response []byte
+	for {
+		status, payload, err = readRespStatus(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status == StatusEOF {
+			break
+		}
+		if status != StatusOK {
+			t.Fatalf("stream status=%d payload=%q", status, payload)
+		}
+		response = append(response, payload...)
+	}
+	if string(response) != "echo:part-1-part-2" {
+		t.Fatalf("response=%q", response)
+	}
+}
+
+func TestMode3_V3MTLSBindsCertificateIdentity(t *testing.T) {
+	_, bPort := startRawBackend(t, func(c net.Conn) {
+		defer c.Close()
+		request, _ := io.ReadAll(c)
+		_, _ = c.Write(append([]byte("mtls:"), request...))
+	})
+	uuid := "mtls-stream-device"
+	caPath, serverCert, serverKey, clientCert, clientKey := mtlsCertFiles(t, uuid)
+	lp := freePort(t)
+	closeFn := startListener(t, Config{
+		ListenAddr:     fmt.Sprintf("127.0.0.1:%d", lp),
+		CertFile:       serverCert,
+		KeyFile:        serverKey,
+		CACertFile:     caPath,
+		MaxPayloadSize: 1 << 20,
+		WriteTimeout:   2 * time.Second,
+	}, nil, nil)
+	defer closeFn()
+
+	connect := func(handshakeUUID string) (byte, *tls.Conn) {
+		t.Helper()
+		packet, err := marshalHandshakeV3(HandshakeV3{
+			Handshake:            Handshake{UUID: handshakeUUID, AddrFamily: AddrIPv4, Port: bPort, IP: "127.0.0.1"},
+			AuthMode:             AuthModeMTLS,
+			RequiredCapabilities: CapabilityStreamV1 | CapabilityHalfClose,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn := tlsDialWithClient(t, fmt.Sprintf("127.0.0.1:%d", lp), clientCert, clientKey)
+		if err := sendFrame(conn, packet); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		status, _, err := readRespStatus(conn)
+		if err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		return status, conn
+	}
+
+	status, conn := connect(uuid)
+	if status != StatusOK {
+		conn.Close()
+		t.Fatalf("matching certificate status=%d", status)
+	}
+	if err := sendFrame(conn, []byte("hello")); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte{0, 0, 0, 0}); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	response, err := collectStreamResponse(conn)
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(response) != "mtls:hello" {
+		t.Fatalf("response=%q", response)
+	}
+
+	status, conn = connect("different-device")
+	defer conn.Close()
+	if status != StatusAuthFailed {
+		t.Fatalf("mismatched certificate status=%d, want AUTH_FAILED", status)
+	}
+}
+
+func TestMode3_V3DoesNotAcknowledgeBeforeTargetDial(t *testing.T) {
+	manager := dynkey.NewManagerWithSecret("stream-secret", 60, 1)
+	t.Cleanup(manager.Stop)
+	certPath, keyPath := selfSignedCertFiles(t)
+	lp := freePort(t)
+	targetPort := freePort(t)
+	closeFn := startListenerWithDeps(t, Config{
+		ListenAddr:     fmt.Sprintf("127.0.0.1:%d", lp),
+		CertFile:       certPath,
+		KeyFile:        keyPath,
+		MaxPayloadSize: 1 << 20,
+		DialTimeout:    200 * time.Millisecond,
+	}, nil, nil, Deps{DynKey: manager})
+	defer closeFn()
+
+	uuid := "dial-before-ok"
+	nonce := bytes.Repeat([]byte{0x5a}, DynKeyNonceLen)
+	mac := hmac.New(sha256.New, manager.DeriveKey(uuid, manager.CurrentBucket()))
+	mac.Write(nonce)
+	packet, err := marshalHandshakeV3(HandshakeV3{
+		Handshake:            Handshake{UUID: uuid, AddrFamily: AddrIPv4, Port: uint16(targetPort), IP: "127.0.0.1"},
+		AuthMode:             AuthModeDynKey,
+		RequiredCapabilities: CapabilityStreamV1,
+		Nonce:                nonce,
+		Token:                mac.Sum(nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := tlsDial(t, fmt.Sprintf("127.0.0.1:%d", lp))
+	defer conn.Close()
+	if err := sendFrame(conn, packet); err != nil {
+		t.Fatal(err)
+	}
+	status, _, err := readRespStatus(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != StatusError {
+		t.Fatalf("status=%d, want target dial error", status)
 	}
 }
 
@@ -548,10 +916,8 @@ func TestMode3_RateLimiting(t *testing.T) {
 	cfg.ApplyDefaults()
 	cfg.RateLimitPerSec = 2
 	cfg.RateLimitBurst = 2
-	l := New(cfg, &fakeMatcher{matched: true}, nil, Deps{})
-	go l.Start()
-	defer l.Close()
-	time.Sleep(150 * time.Millisecond)
+	closeFn := startListener(t, cfg, &fakeMatcher{matched: true}, nil)
+	defer closeFn()
 
 	conn := tlsDial(t, fmt.Sprintf("127.0.0.1:%d", lp))
 	defer conn.Close()
@@ -640,5 +1006,83 @@ func TestMode3_RedisLikeProtocol(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "hello") {
 		t.Fatalf("GET response: %q", string(body))
+	}
+}
+
+func TestListener_StartReportsBindErrorBeforeReady(t *testing.T) {
+	certPath, keyPath := selfSignedCertFiles(t)
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+
+	l := New(Config{
+		ListenAddr: occupied.Addr().String(),
+		CertFile:   certPath,
+		KeyFile:    keyPath,
+	}, &fakeMatcher{matched: true}, nil, Deps{})
+	defer l.Close()
+
+	if err := l.Start(); err == nil {
+		t.Fatal("expected bind error")
+	}
+	select {
+	case <-l.Ready():
+		t.Fatal("listener reported ready after bind failure")
+	default:
+	}
+}
+
+func TestListener_CloseTerminatesSessionsAndPools(t *testing.T) {
+	certPath, keyPath := selfSignedCertFiles(t)
+	lp := freePort(t)
+	l := New(Config{
+		ListenAddr:          fmt.Sprintf("127.0.0.1:%d", lp),
+		CertFile:            certPath,
+		KeyFile:             keyPath,
+		TLSHandshakeTimeout: 5 * time.Second,
+	}, &fakeMatcher{matched: true}, nil, Deps{})
+	// Exercise the optional pool lifecycle without requiring dynamic-key auth.
+	l.dynPool = NewConnPool(&l.cfg)
+	defer l.Close()
+
+	startErr := make(chan error, 1)
+	go func() { startErr <- l.Start() }()
+	select {
+	case <-l.Ready():
+	case err := <-startErr:
+		t.Fatalf("listener start: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener readiness timeout")
+	}
+
+	conn := tlsDial(t, fmt.Sprintf("127.0.0.1:%d", lp))
+	defer conn.Close()
+
+	closed := make(chan struct{})
+	go func() {
+		l.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("listener close did not drain the active session")
+	}
+
+	if err := <-startErr; err != nil {
+		t.Fatalf("listener stop: %v", err)
+	}
+	if _, err := l.pool.Get("127.0.0.1:1"); err == nil {
+		t.Fatal("primary pool remained open after listener close")
+	}
+	if _, err := l.dynPool.Get("127.0.0.1:1"); err == nil {
+		t.Fatal("dynamic-key pool remained open after listener close")
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("active client connection remained readable after listener close")
 	}
 }

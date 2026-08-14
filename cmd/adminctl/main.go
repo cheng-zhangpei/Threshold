@@ -48,6 +48,8 @@ func main() {
 		cmdList(originalArgs[2:])
 	case "reload":
 		cmdReload(originalArgs[2:])
+	case "runtime-status":
+		cmdRuntimeStatus(originalArgs[2:])
 	case "ca":
 		cmdCA(originalArgs[2:])
 	case "cert":
@@ -72,6 +74,7 @@ Commands:
   unregister   Remove a device from fingerprint tree
   list         List all registered devices
   reload       Hot-reload security runtime configuration
+  runtime-status  Show sidecar and SAGE domain runtime state
   set-auth     Set device authentication mode (mtls or dynamic_key)
   show-auth    Show device authentication mode
   list-auth    List all device authentication modes
@@ -87,6 +90,7 @@ Examples:
   adminctl register -server 127.0.0.1:50051 -uuid my-device -os linux
   adminctl list -server 127.0.0.1:50051
   adminctl reload -server 127.0.0.1:50051 [-config /path/to/config.yaml]
+  adminctl runtime-status -server 127.0.0.1:50051
   adminctl set-auth -server 127.0.0.1:50051 -uuid my-device -mode dynamic_key
   adminctl show-auth -server 127.0.0.1:50051 -uuid my-device
   adminctl list-auth -server 127.0.0.1:50051
@@ -457,6 +461,45 @@ func cmdReload(args []string) {
 	} else {
 		fmt.Fprintf(os.Stderr, "Reload failed: %s\n", resp.Reason)
 		os.Exit(1)
+	}
+}
+
+func cmdRuntimeStatus(args []string) {
+	fs := flag.NewFlagSet("runtime-status", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	fs.Parse(args)
+
+	tk := mustLoadToken()
+	client, conn := connect(*server)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := client.GetSecurityRuntimeStatus(ctx, &pb.GetSecurityRuntimeStatusRequest{Token: tk})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	if !resp.Enabled {
+		log.Fatalf("Security Runtime unavailable: %s", resp.Reason)
+	}
+	fmt.Println("Security Runtime: enabled")
+	fmt.Println("Sidecars:")
+	if len(resp.Sidecars) == 0 {
+		fmt.Println("  (none)")
+	}
+	for _, item := range resp.Sidecars {
+		fmt.Printf("  - %-20s type=%-8s stage=%-13s enabled=%-5t fail_closed=%-5t endpoint=%s timeout=%dms\n",
+			item.Name, item.Type, item.Stage, item.Enabled, item.FailClosed, item.Endpoint, item.TimeoutMs)
+	}
+	fmt.Println("SAGE domains:")
+	if len(resp.SageDomains) == 0 {
+		fmt.Println("  (none)")
+	}
+	for _, item := range resp.SageDomains {
+		fmt.Printf("  - %-24s state=%-10s app=%-12s scope=%-24s version=%s\n",
+			item.Id, item.State, item.AppId, item.PathPrefix, item.DomainVersion)
+		if item.Reason != "" {
+			fmt.Printf("    reason: %s\n", item.Reason)
+		}
 	}
 }
 

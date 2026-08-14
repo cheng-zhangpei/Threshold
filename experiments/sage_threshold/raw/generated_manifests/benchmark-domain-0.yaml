@@ -1,0 +1,15 @@
+domain_id: benchmark-domain-0
+domain_version: "benchmark-v1"
+agents: [worker]
+tools: [record_internal]
+labels: [PII]
+actions:
+  - agent: worker
+    tool: record_internal
+    params: {target: internal}
+    reads: [ctx:worker]
+    writes: [slot:internal.audit]
+    gen: []
+policy:
+  slot:external.audit: [PII]
+initial_state: {}

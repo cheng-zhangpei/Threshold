@@ -64,6 +64,17 @@ service SecurityProxy {
     // 动态重载 Security Runtime 配置（上游路由、白名单、字段过滤等）
     // 配置从文件加载，变更后连接池重新初始化
     rpc ReloadSecurityRuntime(ReloadSecurityRuntimeRequest) returns (ReloadSecurityRuntimeResponse);
+    // 查询 Security Runtime 中已注册的 sidecar 与二级 SAGE 域状态。
+    rpc GetSecurityRuntimeStatus(GetSecurityRuntimeStatusRequest) returns (GetSecurityRuntimeStatusResponse);
+
+    // Admin: Device auth mode management
+    rpc SetDeviceAuthMode(SetDeviceAuthModeRequest) returns (SetDeviceAuthModeResponse);
+    rpc GetDeviceAuthMode(GetDeviceAuthModeRequest) returns (GetDeviceAuthModeResponse);
+    rpc ListDeviceAuthModes(ListDeviceAuthModesRequest) returns (ListDeviceAuthModesResponse);
+
+    // Global reload
+    rpc ReloadServerConfig(ReloadServerConfigRequest) returns (ReloadServerConfigResponse);
+    rpc GetReloadStatus(GetReloadStatusRequest) returns (GetReloadStatusResponse);
 
 }
 
@@ -277,4 +288,102 @@ message ReloadSecurityRuntimeResponse {
     string reason = 2;
     // reloaded_at 重载完成的时间戳（Unix 毫秒）
     int64 reloaded_at = 3;
+}
+
+message GetSecurityRuntimeStatusRequest {
+    string token = 1;
+}
+
+message RuntimeSidecarStatus {
+    string name = 1;
+    string type = 2;
+    string endpoint = 3;
+    string stage = 4;
+    bool enabled = 5;
+    bool fail_closed = 6;
+    int32 timeout_ms = 7;
+}
+
+message SAGEDomainRuntimeStatus {
+    string id = 1;
+    string state = 2;
+    string app_id = 3;
+    string path_prefix = 4;
+    string sidecar = 5;
+    string manifest = 6;
+    string domain_version = 7;
+    string reason = 8;
+}
+
+message GetSecurityRuntimeStatusResponse {
+    bool enabled = 1;
+    repeated RuntimeSidecarStatus sidecars = 2;
+    repeated SAGEDomainRuntimeStatus sage_domains = 3;
+    string reason = 4;
+}
+
+// ============================================================
+// Admin: Device auth mode management messages
+// ============================================================
+
+message SetDeviceAuthModeRequest {
+    string token = 1;          // admin JWT token
+    string device_uuid = 2;    // device UUID
+    string auth_mode = 3;      // "mtls" or "dynamic_key"
+}
+
+message SetDeviceAuthModeResponse {
+    bool success = 1;
+    string reason = 2;
+}
+
+message GetDeviceAuthModeRequest {
+    string token = 1;
+    string device_uuid = 2;
+}
+
+message GetDeviceAuthModeResponse {
+    string device_uuid = 1;
+    string auth_mode = 2;
+}
+
+message ListDeviceAuthModesRequest {
+    string token = 1;
+}
+
+message DeviceAuthModeInfo {
+    string device_uuid = 1;
+    string auth_mode = 2;
+}
+
+message ListDeviceAuthModesResponse {
+    repeated DeviceAuthModeInfo devices = 1;
+}
+
+// ============================================================
+// Global reload messages
+// ============================================================
+
+message ReloadServerConfigRequest {
+    string token = 1;           // admin JWT token
+    string config_path = 2;     // optional: override config path
+    repeated string modules = 3; // optional: specific modules to reload
+}
+
+message ReloadServerConfigResponse {
+    bool success = 1;
+    string reason = 2;
+    int64 version = 3;          // config version after reload
+    int64 timestamp = 4;        // reload completion time (UnixMilli)
+    string took = 5;            // reload duration
+}
+
+message GetReloadStatusRequest {
+    string token = 1;
+}
+
+message GetReloadStatusResponse {
+    int64 version = 1;          // current config version
+    int64 last_reload = 2;      // last reload time (UnixMilli)
+    string cfg_path = 3;        // config file path
 }

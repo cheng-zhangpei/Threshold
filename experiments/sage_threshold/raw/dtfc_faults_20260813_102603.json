@@ -1,0 +1,70 @@
+{
+  "schema_version": "sage-threshold-faults-v1",
+  "generated_at": "2026-08-13T10:26:07.1054069+08:00",
+  "scenarios": [
+    {
+      "name": "策略拒绝在后端前闭合",
+      "expected": "deny; backend=0; no finalize",
+      "observed": "ERROR_OR_DENY",
+      "passed": true,
+      "backend_requests": 0,
+      "decides": 1,
+      "commits": 0,
+      "aborts": 0,
+      "reason": "SAGE deny: controlled policy denial"
+    },
+    {
+      "name": "SAGE不可达在后端前闭合",
+      "expected": "deny; backend=0; no finalize",
+      "observed": "ERROR_OR_DENY",
+      "passed": true,
+      "backend_requests": 0,
+      "decides": 1,
+      "commits": 0,
+      "aborts": 0,
+      "reason": "SAGE Decide: controlled sidecar unavailable"
+    },
+    {
+      "name": "DTFC后端失败保留保守提交",
+      "expected": "backend=0; decide=1; commit=1; abort=0",
+      "observed": "ERROR_OR_DENY",
+      "passed": true,
+      "backend_requests": 0,
+      "decides": 1,
+      "commits": 1,
+      "aborts": 0,
+      "reason": "pool get support: dial 127.0.0.1:59072: dial tcp 127.0.0.1:59072: connectex: No connection could be made because the target machine actively refused it."
+    },
+    {
+      "name": "DTFC预提交失败阻止后端",
+      "expected": "backend=0; decide=1; commit=1; abort=0; caller observes error",
+      "observed": "ERROR_OR_DENY",
+      "passed": true,
+      "backend_requests": 0,
+      "decides": 1,
+      "commits": 1,
+      "aborts": 0,
+      "reason": "SAGE durable pre-commit failed before backend effect: controlled durable pre-commit failure"
+    },
+    {
+      "name": "Legacy后提交失败复现不安全窗口",
+      "expected": "backend=1; decide=1; commit=1; abort=0; caller observes error",
+      "observed": "ERROR_OR_DENY",
+      "passed": true,
+      "backend_requests": 1,
+      "decides": 1,
+      "commits": 1,
+      "aborts": 0,
+      "reason": "backend effect completed but SAGE Commit failed: controlled commit failure"
+    }
+  ],
+  "summary": {
+    "failed": 0,
+    "passed": 5,
+    "total": 5
+  },
+  "limitations": [
+    "The commit-failure case intentionally demonstrates a non-atomic boundary after the backend effect.",
+    "Controlled in-process enforcer faults isolate Threshold transaction behavior; real gRPC availability is covered separately by the end-to-end matrix."
+  ]
+}

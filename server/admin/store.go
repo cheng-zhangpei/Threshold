@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
@@ -143,6 +144,9 @@ type DeviceAuthRecord struct {
 
 // SetDeviceAuthMode 设置设备的认证模式
 func (s *Store) SetDeviceAuthMode(uuid string, authMode string) error {
+	if uuid == "" {
+		return fmt.Errorf("device uuid is empty")
+	}
 	if authMode != "mtls" && authMode != "dynamic_key" {
 		return fmt.Errorf("invalid auth mode %q (must be 'mtls' or 'dynamic_key')", authMode)
 	}
@@ -150,7 +154,10 @@ func (s *Store) SetDeviceAuthMode(uuid string, authMode string) error {
 		UUID:     uuid,
 		AuthMode: authMode,
 	}
-	data := []byte(fmt.Sprintf(`{"uuid":"%s","auth_mode":"%s"}`, record.UUID, record.AuthMode))
+	data, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("marshal device auth record: %w", err)
+	}
 	return s.store.Update(func(tx storage.Tx) error {
 		return tx.Put(deviceAuthBucket, []byte("auth:"+uuid), data)
 	})
@@ -182,7 +189,7 @@ func (s *Store) ListDeviceAuthModes() []DeviceAuthRecord {
 			mode := parseAuthMode(v)
 			uuid := string(k)
 			uuid = strings.TrimPrefix(uuid, "auth:")
-			if uuid != "" {
+			if uuid != "" && mode != "" {
 				records = append(records, DeviceAuthRecord{UUID: uuid, AuthMode: mode})
 			}
 			return nil
@@ -191,23 +198,15 @@ func (s *Store) ListDeviceAuthModes() []DeviceAuthRecord {
 	return records
 }
 
-// parseAuthMode 从 JSON 数据中提取 auth_mode 字段（简单解析）
+// parseAuthMode parses and validates a persisted authentication record.
+// Corrupt or unknown values fail closed to the caller's default mTLS mode.
 func parseAuthMode(data []byte) string {
-	s := string(data)
-	// 查找 "auth_mode":"xxx"
-	idx := strings.Index(s, "auth_mode")
-	if idx < 0 {
+	var record DeviceAuthRecord
+	if err := json.Unmarshal(data, &record); err != nil {
 		return ""
 	}
-	s = s[idx+len("auth_mode"):]
-	// 跳过 ":" 和空格
-	for len(s) > 0 && (s[0] == ':' || s[0] == ' ' || s[0] == '"') {
-		s = s[1:]
+	if record.AuthMode != "mtls" && record.AuthMode != "dynamic_key" {
+		return ""
 	}
-	// 读取值直到 "
-	end := strings.Index(s, "")
-	if end < 0 {
-		end = len(s)
-	}
-	return s[:end]
+	return record.AuthMode
 }

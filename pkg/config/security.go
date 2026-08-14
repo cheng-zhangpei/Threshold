@@ -5,6 +5,8 @@ import (
 	"Threshold/server/security/authz"
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
+	"Threshold/server/security/sagedomain"
+	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
 )
 
@@ -16,6 +18,8 @@ type SecurityRuntimeConfig struct {
 	Identity    IdentityConfig             `yaml:"identity"`
 	CrossApp    CrossAppConfig             `yaml:"cross_app"`
 	FieldFilter []FieldFilterConfig        `yaml:"field_filter"`
+	Sidecars    sidecar.Config             `yaml:"sidecar_pipeline"`
+	SAGEDomains sagedomain.Config          `yaml:"sage_domains"`
 }
 
 type IdentityConfig struct {
@@ -57,6 +61,8 @@ func (c *SecurityRuntimeConfig) ToSecurityRuntimeConfig() security.RuntimeConfig
 		Filter: &filter.FilterConfig{
 			Apps: c.toFilterApps(),
 		},
+		Sidecars:    &c.Sidecars,
+		SAGEDomains: &c.SAGEDomains,
 	}
 }
 

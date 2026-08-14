@@ -1,0 +1,89 @@
+{
+  "schema_version": "sage-threshold-integration-v1",
+  "generated_at": "2026-08-12T23:30:30.448942+08:00",
+  "sage_endpoint": "127.0.0.1:50061",
+  "manifest": "A:\\personal_project\\SAGE\\sage\\runtime\\examples\\support_domain.yaml",
+  "architecture": {
+    "sage_level_2_domains": [
+      "customer-support (subset of support)"
+    ],
+    "threshold_level_1_domains": [
+      "support",
+      "billing"
+    ]
+  },
+  "domains_before_drift": [
+    {
+      "id": "customer-support",
+      "state": "READY",
+      "app_id": "support",
+      "path_prefix": "/v1/support",
+      "sidecar": "sage",
+      "manifest": "A:\\personal_project\\SAGE\\sage\\runtime\\examples\\support_domain.yaml",
+      "domain_version": "2026-08-12-demo-1"
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "billing_普通业务旁路",
+      "expected": "ALLOW",
+      "observed": "ALLOW",
+      "passed": true,
+      "backend_request_delta": 1,
+      "latency_ms": 1.404
+    },
+    {
+      "name": "SR_跨一级域拒绝",
+      "expected": "DENY",
+      "observed": "DENY",
+      "passed": true,
+      "backend_request_delta": 0,
+      "latency_ms": 0,
+      "reason": "cross-app denied: support → billing"
+    },
+    {
+      "name": "SAGE域_未建模操作拒绝",
+      "expected": "DENY",
+      "observed": "DENY",
+      "passed": true,
+      "backend_request_delta": 0,
+      "latency_ms": 0,
+      "reason": "SAGE deny: UNMODELED_OPERATION: request is inside a SAGE-managed scope but matches no declared invocation"
+    },
+    {
+      "name": "SAGE域_读取敏感工单",
+      "expected": "ALLOW",
+      "observed": "ALLOW",
+      "passed": true,
+      "backend_request_delta": 1,
+      "latency_ms": 2.114
+    },
+    {
+      "name": "SAGE域_阻断PII外发",
+      "expected": "DENY",
+      "observed": "DENY",
+      "passed": true,
+      "backend_request_delta": 0,
+      "latency_ms": 0.767,
+      "reason": "SAGE deny: event taint collides with verified forbidden-flow guard"
+    },
+    {
+      "name": "SAGE域_拓扑漂移后拒绝",
+      "expected": "DENY",
+      "observed": "DENY",
+      "passed": true,
+      "backend_request_delta": 0,
+      "latency_ms": 0,
+      "reason": "SAGE deny: DOMAIN_STALE: Threshold topology changed without a replacement SAGE domain generation"
+    }
+  ],
+  "summary": {
+    "failed": 0,
+    "passed": 6,
+    "total": 6
+  },
+  "limitations": [
+    "工具内部未声明的读写和副作用不在当前保证范围内",
+    "任意后端副作用与 SAGE Commit 之间不提供通用分布式原子性"
+  ]
+}

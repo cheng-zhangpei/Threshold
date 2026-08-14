@@ -145,10 +145,13 @@ func NewTree(store storage.Store, wal *storage.WAL, cfg config.FingerprintConfig
 // ============================================================
 
 func (t *Tree) Match(fp types.DeviceFingerprint) MatchResult {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
 	// ====== 第一轮：树精确匹配（原有逻辑不改） ======
 	if t.treeMatch(fp) {
 		uuid := deref(fp.UUID)
-		registered := t.uuidMap[uuid]
+		registered := cloneFingerprint(t.uuidMap[uuid])
 		return MatchResult{
 			Matched:   true,
 			Device:    &registered,
@@ -168,7 +171,7 @@ func (t *Tree) Match(fp types.DeviceFingerprint) MatchResult {
 		return MatchResult{Matched: false, Blocked: true}
 	}
 
-	return t.dimensionMatch(registered, fp)
+	return t.dimensionMatch(cloneFingerprint(registered), fp)
 }
 
 // treeMatch 提取自原 Match 逻辑
@@ -258,13 +261,30 @@ func deref(s *string) string {
 	return *s
 }
 
+func cloneFingerprint(fp types.DeviceFingerprint) types.DeviceFingerprint {
+	clone := func(value *string) *string {
+		if value == nil {
+			return nil
+		}
+		copied := *value
+		return &copied
+	}
+	return types.DeviceFingerprint{
+		OS:       clone(fp.OS),
+		IP:       clone(fp.IP),
+		Port:     clone(fp.Port),
+		Protocol: clone(fp.Protocol),
+		UUID:     clone(fp.UUID),
+		Reserved: clone(fp.Reserved),
+	}
+}
+
 // ============================================================
 // Register / Unregister（不变）
 // ============================================================
 
 func (t *Tree) Register(connID string, fp types.DeviceFingerprint) error {
-	t.registerInMemory(fp)
-
+	fp = cloneFingerprint(fp)
 	record := fpToRecord(fp)
 	data, err := json.Marshal(record)
 	if err != nil {
@@ -272,13 +292,25 @@ func (t *Tree) Register(connID string, fp types.DeviceFingerprint) error {
 	}
 	key := string(recordKey(fp))
 
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	seq, err := t.wal.Begin(connID, storage.WLOpPut, storage.BucketFingerprints, key, data)
 	if err != nil {
 		return fmt.Errorf("wal begin: %w", err)
 	}
-	return t.wal.Commit(connID, seq, storage.WLOpPut, storage.BucketFingerprints, key, data)
+	if err := t.wal.Commit(connID, seq, storage.WLOpPut, storage.BucketFingerprints, key, data); err != nil {
+		return fmt.Errorf("wal commit: %w", err)
+	}
+	if existing, ok := t.uuidMap[deref(fp.UUID)]; ok {
+		t.removeFromMemory(existing)
+	}
+	t.registerInMemory(fp)
+	return nil
 }
 func (t *Tree) Unregister(connID string, fp types.DeviceFingerprint) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	uuid := ""
 	if fp.UUID != nil {
 		uuid = *fp.UUID
@@ -287,12 +319,6 @@ func (t *Tree) Unregister(connID string, fp types.DeviceFingerprint) error {
 		fp = stored
 	}
 
-	dims := []*string{fp.OS, fp.IP, fp.Port, fp.Protocol, fp.UUID, fp.Reserved}
-	if !t.deleteLeaf(t.root, dims, 0) {
-		log.Printf("[WARN] leaf not found in memory for uuid=%s", uuid)
-	}
-	delete(t.uuidMap, uuid)
-
 	// ↓↓↓ 删掉原来的 t.store.Update 直接写 bbolt ↓↓↓
 	// 改为只写 WAL，bbolt 由 flusher 异步更新
 	key := recordKey(fp)
@@ -300,7 +326,15 @@ func (t *Tree) Unregister(connID string, fp types.DeviceFingerprint) error {
 	if err != nil {
 		return fmt.Errorf("wal begin: %w", err)
 	}
-	return t.wal.Commit(connID, seq, storage.WLOpDelete, storage.BucketFingerprints, string(key), nil)
+	if err := t.wal.Commit(connID, seq, storage.WLOpDelete, storage.BucketFingerprints, string(key), nil); err != nil {
+		return fmt.Errorf("wal commit: %w", err)
+	}
+	dims := []*string{fp.OS, fp.IP, fp.Port, fp.Protocol, fp.UUID, fp.Reserved}
+	if !t.deleteLeaf(t.root, dims, 0) {
+		log.Printf("[WARN] leaf not found in memory for uuid=%s", uuid)
+	}
+	delete(t.uuidMap, uuid)
+	return nil
 }
 
 // ============================================================
@@ -481,6 +515,8 @@ func (t *Tree) deletePath(node *Node, dims []*string, level int) bool {
 // ============================================================
 
 func (t *Tree) ListDevices(limit int) []*pb.DeviceInfo {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	var devices []*pb.DeviceInfo
 	path := make([]string, LayerCount)
 	t.collectLeaves(t.root, path, 0, limit, &devices)
@@ -534,6 +570,8 @@ func (t *Tree) collectLeaves(node *Node, path []string, level int, limit int, de
 }
 
 func (t *Tree) Print() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	var buf bytes.Buffer
 	buf.WriteString("FingerprintTree:\n")
 	printNode(&buf, t.root, "", true)

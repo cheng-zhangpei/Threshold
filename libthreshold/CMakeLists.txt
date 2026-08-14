@@ -15,6 +15,7 @@ add_library(threshold SHARED
         src/conn_table.c
         src/tls_ctx.c
         src/framing.c
+        src/dynkey.c
         src/handshake.c
         src/hook.c
 )

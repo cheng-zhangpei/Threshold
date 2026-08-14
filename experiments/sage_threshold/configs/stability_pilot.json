@@ -1,0 +1,11 @@
+{
+  "schema_version": "sage-threshold-benchmark-config-v1",
+  "seed": 20260812,
+  "warmup_requests": 50,
+  "requests_per_repeat": 300,
+  "repeats": 2,
+  "concurrency": [1, 4, 16, 32],
+  "domain_counts": [1, 4],
+  "modes": ["backend", "sr", "resolver", "sage_grpc"],
+  "profiles": ["hotspot", "sharded"]
+}

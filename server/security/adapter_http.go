@@ -4,18 +4,26 @@ import (
 	"Threshold/server/security/authz"
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
+	"Threshold/server/security/sagedomain"
 	"Threshold/server/security/upstream"
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"path"
 	"sync"
+	"time"
 )
 
 const maxBodySize = 1 << 20 // 1MB: HTTP body 大小上限
+
+// sageDecisionTimeout is the per-request budget for the full SAGE
+// Decide → Commit/Abort round-trip.  The SAGE sidecar applies its own
+// per-RPC timeout; this outer deadline prevents a stuck sidecar from
+// holding the HTTP adapter mutex indefinitely.
+const sageDecisionTimeout = 5 * time.Second
 
 type HTTPAdapter struct {
 	router    *upstream.Router
@@ -24,6 +32,8 @@ type HTTPAdapter struct {
 	whitelist *authz.Whitelist
 	scrubber  *filter.Scrubber
 	tokenMgr  *authz.TokenManager
+	sage      *sagedomain.Resolver
+	enforcer  sagedomain.Enforcer
 }
 
 func NewHTTPAdapter(
@@ -42,6 +52,13 @@ func NewHTTPAdapter(
 		scrubber:  scrubber,
 		tokenMgr:  tokenMgr,
 	}
+}
+
+// WithSAGE installs the already-validated domain resolver and its transactional
+// enforcer. Keeping this explicit prevents accidental partial data-path setup.
+func (a *HTTPAdapter) WithSAGE(resolver *sagedomain.Resolver, enforcer sagedomain.Enforcer) *HTTPAdapter {
+	a.sage, a.enforcer = resolver, enforcer
+	return a
 }
 
 func (a *HTTPAdapter) Name() string { return "http" }
@@ -128,6 +145,59 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 		return &ForwardResponse{Err: fmt.Errorf("cross-app denied: %s → %s", srcID, destApp.ID)}
 	}
 
+	// Phase 2.5: resolve a real HTTP request to an action declared in an active
+	// SAGE domain. SR authorization is necessary but does not bypass this
+	// pre-effect decision point.
+	var sageToken *sagedomain.DecisionToken
+	var sageCommitMode sagedomain.CommitMode
+	var sageCtx context.Context
+	var sageCancel context.CancelFunc
+	if a.sage != nil {
+		sageCtx, sageCancel = context.WithTimeout(context.Background(), sageDecisionTimeout)
+		defer sageCancel()
+
+		match, resolveErr := a.sage.Resolve(sagedomain.Request{AppID: destApp.ID, Method: parsed.Method, Path: parsed.Path, Body: parsed.Body})
+		if resolveErr != nil {
+			return &ForwardResponse{Err: fmt.Errorf("SAGE resolve: %w", resolveErr)}
+		}
+		switch match.Outcome {
+		case sagedomain.OutcomeBypass:
+		case sagedomain.OutcomeUnmodeled, sagedomain.OutcomeStale:
+			return &ForwardResponse{Err: fmt.Errorf("SAGE deny: %s: %s", match.Outcome, match.Reason)}
+		case sagedomain.OutcomeMatched:
+			if a.enforcer == nil {
+				return &ForwardResponse{Err: fmt.Errorf("SAGE deny: matched domain %q has no enforcer", match.DomainID)}
+			}
+			decision, decideErr := a.enforcer.Decide(sageCtx, match)
+			if decideErr != nil {
+				return &ForwardResponse{Err: fmt.Errorf("SAGE Decide: %w", decideErr)}
+			}
+			if !decision.Allowed {
+				return &ForwardResponse{Err: fmt.Errorf("SAGE deny: %s", decision.Reason)}
+			}
+			if decision.Token == nil {
+				return &ForwardResponse{Err: fmt.Errorf("SAGE deny: allow decision has no transaction token")}
+			}
+			sageToken = decision.Token
+			sageCommitMode = match.CommitMode
+		default:
+			return &ForwardResponse{Err: fmt.Errorf("SAGE deny: unknown resolver outcome %q", match.Outcome)}
+		}
+	}
+	// SAGE's union-flow state is monotone. The default DTFC protocol commits
+	// the conservative post-state before any backend effect. A crash can then
+	// leave extra taint (availability/BBR cost), but never an unrecorded effect.
+	if sageToken != nil && sageCommitMode == sagedomain.CommitModeTaintFirst {
+		if commitErr := a.enforcer.Commit(sageCtx, *sageToken); commitErr != nil {
+			// P0 fix: Commit failed while SAGE still holds a pending decision.
+			// Abort it so the domain is not permanently blocked.
+			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer abortCancel()
+			_ = a.enforcer.Abort(abortCtx, *sageToken)
+			return &ForwardResponse{Err: fmt.Errorf("SAGE durable pre-commit failed before backend effect: %w", commitErr)}
+		}
+	}
+
 	scrubRes := <-scrubCh
 	finalHeaders := a.injector.Inject(scrubRes.headers, destApp.ID)
 	fullReq := encodeHTTP(parsed.Method, parsed.RawURI, parsed.Host, finalHeaders, parsed.Body)
@@ -136,7 +206,17 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 	// ========================================================
 	resp, err := a.forward(destApp.ID, fullReq)
 	if err != nil {
+		if sageToken != nil {
+			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer abortCancel()
+			_ = a.enforcer.Abort(abortCtx, *sageToken)
+		}
 		return &ForwardResponse{Err: err}
+	}
+	if sageToken != nil && sageCommitMode == sagedomain.CommitModeEffectFirstLegacy {
+		if commitErr := a.enforcer.Commit(sageCtx, *sageToken); commitErr != nil {
+			return &ForwardResponse{Err: fmt.Errorf("backend effect completed but SAGE Commit failed: %w", commitErr)}
+		}
 	}
 	// ========================================================
 	// Phase 4: 响应过滤
@@ -170,19 +250,37 @@ func (a *HTTPAdapter) forward(appID string, data []byte) ([]byte, error) {
 		conn.Close()
 		return nil, fmt.Errorf("write to %s: %w", backend, err)
 	}
-	if tc, ok := conn.(*net.TCPConn); ok {
-		tc.CloseWrite()
-	}
-	resp, err := io.ReadAll(io.LimitReader(conn, 10<<20+1))
-	if err != nil && len(resp) == 0 {
+
+	// HTTP/1.1 responses are self-delimiting (Content-Length or chunked).  Do
+	// not half-close the write side or read until EOF: either action prevents
+	// the upstream pool from reusing a healthy persistent connection.
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("read from %s: %w", backend, err)
 	}
-	conn.Close()
-	if len(resp) > 10<<20 {
-		return nil, fmt.Errorf("response too large: %d bytes", len(resp))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 10<<20+1))
+	_ = response.Body.Close()
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("read body from %s: %w", backend, err)
 	}
-	return resp, nil
+	if len(body) > 10<<20 {
+		conn.Close()
+		return nil, fmt.Errorf("response too large: %d bytes", len(body))
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	var encoded bytes.Buffer
+	if err := response.Write(&encoded); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("encode response from %s: %w", backend, err)
+	}
+	if response.Close {
+		conn.Close()
+	} else {
+		a.pools.Put(appID, backend, conn)
+	}
+	return encoded.Bytes(), nil
 }
 
 // ============================================================

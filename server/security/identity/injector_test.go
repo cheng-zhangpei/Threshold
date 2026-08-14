@@ -63,6 +63,17 @@ func TestInject_AlwaysStripClientValue(t *testing.T) {
 	}
 }
 
+func TestInject_AlwaysStripClientValueCaseInsensitive(t *testing.T) {
+	in := NewInjector(&Config{Header: "X-App-ID"})
+	result := in.Inject(map[string]string{
+		"X-App-Id": "forged-canonical-form",
+		"x-app-id": "forged-lowercase",
+	}, "trusted-app")
+	if len(result) != 1 || result["X-App-ID"] != "trusted-app" {
+		t.Fatalf("spoofed identity headers survived: %#v", result)
+	}
+}
+
 func TestInject_EmptyAppID_OnlyStrip(t *testing.T) {
 	in := NewInjector(nil)
 
@@ -100,10 +111,10 @@ func TestInject_PreservesAllOtherHeaders(t *testing.T) {
 	in := NewInjector(nil)
 
 	headers := map[string]string{
-		"A":           "1",
-		"B":           "2",
-		"C":           "3",
-		"X-App-ID":    "evil",
+		"A":            "1",
+		"B":            "2",
+		"C":            "3",
+		"X-App-ID":     "evil",
 		"Content-Type": "text/plain",
 	}
 	result := in.Inject(headers, "app-x")

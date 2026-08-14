@@ -1,0 +1,10 @@
+{
+ "backend_request_delta": 0,
+ "expected": "DENY",
+ "generated_at": "2026-08-13T10:31:07.9825311+08:00",
+ "observed": "DENY",
+ "passed": true,
+ "phase": "verify",
+ "reason": "SAGE deny: event taint collides with verified forbidden-flow guard",
+ "schema_version": "sage-dtfc-recovery-phase-v1"
+}

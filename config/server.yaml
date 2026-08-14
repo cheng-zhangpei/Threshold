@@ -26,7 +26,7 @@ grpc:
 router:
   # 是否启用路由组件
   # 关闭后所有请求将跳过路由分级，直接进入 Dispatch（不推荐）
-  enable: true
+  enabled: true
 
   # [已废弃] 旧版硬编码风险映射表文件路径
   # 留空表示不使用旧版映射表，完全依赖 r2_config
@@ -52,7 +52,7 @@ router:
 dispatch:
   # 是否启用调度器
   # 关闭后 L1-L3 请求将无法处理（建议始终开启）
-  enable: true
+  enabled: true
 
   # 最小 Worker 数量（保底）
   # 即使没有请求也保持至少这些 Worker 存活，减少冷启动延迟
@@ -271,12 +271,43 @@ direct_connect:
   # 超过此值的响应会被截断并返回错误，防止后端异常导致 OOM
   # 10485760 = 10MB
   max_response_size: 10485760
+
+  # ============================================================
+  # 动态密钥配置（与 mTLS 并行的认证方式）
+  # 启用后，客户端可通过环境变量 THRESHOLD_AUTH_MODE="dynamic_key"
+  # 使用基于时间窗口的密钥轮换认证，替代 mTLS 客户端证书
+  # ============================================================
+  dynamic_key:
+    enabled: false                    # 全局开关（默认关闭，按需启用）
+    rotation_seconds: 60              # 密钥轮换周期（秒）
+    tolerance_buckets: 1              # 容忍时钟偏差（桶数）
+    master_secret_env: "THRESHOLD_MASTER_SECRET"  # master_secret 环境变量名
+    pool_max_conns: 500               # 动态密钥专用连接池上限
+    pool_max_per_host: 10             # 单目标最大池化连接数
+    pool_max_lifetime: "10m"          # 连接最大存活时间（比 mTLS 更短）
+    pool_max_idle: "2m"               # 连接最大空闲时间
 wal_dir: "./data/wal"
+
+# ============================================================
+# 分布式兼容层：当前只启用虚拟单 Region，不包含 Raft
+# ============================================================
+distributed:
+  enabled: false
+  node_id: ""                       # enabled=true 时必须配置稳定 ID
+  data_dir: "./data/distributed"
+  sharding:
+    mode: "legacy"                  # 当前仅支持 legacy = 本地单 Region
+    hash: "fnv1a64"
+    slot_count: 16384
+
 # ============================================================
 # Security Runtime 配置
 # ============================================================
 security_runtime:
-  enabled: false
+  # Development sample: enable the Runtime so the registered SAGE sidecar is
+  # visible at server startup. It remains non-executing until a scenario
+  # binding is supplied in a later phase.
+  enabled: true
 
   upstream:
     apps:
@@ -340,3 +371,24 @@ security_runtime:
       strip_headers: ["X-App-B-Internal"]
       strip_cookies: ["app_b_session"]
       cookie_domain: ".app-b.xxx.com"
+
+  # Registered but not yet executed in the forwarding path.  This lets the
+  # Security Runtime expose a stable sidecar pipeline while domain/scenario
+  # binding for stateful plugins such as SAGE is designed separately.
+  sidecar_pipeline:
+    enabled: true
+    fail_closed: true
+    sidecars:
+      - name: "sage"
+        type: "grpc"
+        endpoint: "127.0.0.1:50061"
+        stage: "transactional"
+        enabled: true
+        timeout_ms: 50
+
+  # Runtime bindings only. Formal reads/writes/gen semantics remain solely in
+  # the referenced SAGE manifest. Enable after the referenced app and manifest
+  # have been configured and activated.
+  sage_domains:
+    enabled: false
+    domains: []

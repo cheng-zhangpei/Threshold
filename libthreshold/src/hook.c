@@ -7,6 +7,8 @@
 #include "handshake.h"
 #include "framing.h"
 #include "protocol.h"
+#include "dynkey.h"
+#include <openssl/rand.h>
 
 #include <dlfcn.h>
 #include <stdio.h>
@@ -19,9 +21,11 @@
 #include <sys/select.h>
 #include <fcntl.h>
 #include <sys/uio.h>
+#include <netdb.h>
 
 /* 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺? * 鍘熷鍑芥暟鎸囬拡锛堥€氳繃 dlsym(RTLD_NEXT, ...) 鑾峰彇锛? * 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺?*/
 static int      (*real_connect)(int, const struct sockaddr *, socklen_t) = NULL;
+static int (*real_getaddrinfo)(const char *, const char *, const struct addrinfo *, struct addrinfo **) = NULL;
 static ssize_t  (*real_write)(int, const void *, size_t) = NULL;
 static ssize_t  (*real_read)(int, void *, size_t) = NULL;
 static ssize_t  (*real_send)(int, const void *, size_t, int) = NULL;
@@ -29,9 +33,13 @@ static ssize_t  (*real_recv)(int, void *, size_t, int) = NULL;
 static ssize_t  (*real_sendto)(int, const void *, size_t, int,
                                 const struct sockaddr *, socklen_t) = NULL;
 static ssize_t  (*real_sendmsg)(int, const struct msghdr *, int) = NULL;
+static ssize_t  (*real_writev)(int, const struct iovec *, int) = NULL;
+static ssize_t  (*real_recvmsg)(int, struct msghdr *, int) = NULL;
+static int      (*real_shutdown)(int, int) = NULL;
 static int      (*real_close)(int) = NULL;
 
 static int g_hooks_ready = 0;
+static int g_init_failed = 0;
 static __thread int g_in_io = 0;
 
 // __attribute__((constructor)) 让编译器确保这个hook是在main入口之前运行的就和容器是一样的
@@ -39,6 +47,7 @@ __attribute__((constructor))
 static void init_hooks(void) {
 // 获取原始 libc 函数指针（connect、write、read、send、recv 等）
     real_connect = dlsym(RTLD_NEXT, "connect");
+    real_getaddrinfo = dlsym(RTLD_NEXT, "getaddrinfo");
     real_write   = dlsym(RTLD_NEXT, "write");
     real_read    = dlsym(RTLD_NEXT, "read");
     real_send    = dlsym(RTLD_NEXT, "send");
@@ -46,12 +55,50 @@ static void init_hooks(void) {
     real_close   = dlsym(RTLD_NEXT, "close");
     real_sendto  = dlsym(RTLD_NEXT, "sendto");
     real_sendmsg = dlsym(RTLD_NEXT, "sendmsg");
+	real_writev  = dlsym(RTLD_NEXT, "writev");
+	real_recvmsg = dlsym(RTLD_NEXT, "recvmsg");
+	real_shutdown = dlsym(RTLD_NEXT, "shutdown");
+	if (!real_connect || !real_getaddrinfo || !real_write || !real_read ||
+		!real_send || !real_recv || !real_close || !real_sendto ||
+		!real_sendmsg || !real_writev || !real_recvmsg || !real_shutdown) {
+		fprintf(stderr, "[threshold] libc hook resolution failed; TCP fail-closed\n");
+		g_init_failed = 1;
+		return;
+	}
     // 初始化连接表
     conn_table_init();
-    // 初始化tls配置
+	const char *auth_mode = dynkey_get_auth_mode();
+	if (strcmp(auth_mode, "mtls") != 0 && strcmp(auth_mode, "dynamic_key") != 0) {
+		fprintf(stderr, "[threshold] unsupported auth mode: %s\n", auth_mode);
+		g_init_failed = 1;
+		return;
+	}
+	const char *protocol_mode = config_get()->protocol_mode;
+	if (strcmp(protocol_mode, "stream_v1") != 0 && strcmp(protocol_mode, "legacy") != 0) {
+		fprintf(stderr, "[threshold] unsupported protocol mode: %s\n", protocol_mode);
+		g_init_failed = 1;
+		return;
+	}
+	// 初始化tls配置
     if (tls_ctx_init() != 0) {
-        fprintf(stderr, "[threshold] TLS init failed, proxy disabled\n");
+		fprintf(stderr, "[threshold] TLS init failed; TCP fail-closed\n");
+		g_init_failed = 1;
         return;
+    }
+
+    /* 动态密钥初始化 */
+    if (dynkey_is_dynkey_mode()) {
+        dynkey_ctx_t *dk = dynkey_get_ctx();
+        if (dk->loaded) {
+            fprintf(stderr, "[threshold] Auth mode: dynamic_key (rotation=%ds)\n",
+                    dk->rotation_seconds);
+		} else {
+			fprintf(stderr, "[threshold] dynamic_key initialization failed, proxy disabled\n");
+			g_init_failed = 1;
+			return;
+        }
+    } else {
+        fprintf(stderr, "[threshold] Auth mode: mtls\n");
     }
 
     char uuid[MAX_UUID_LEN];
@@ -60,17 +107,26 @@ static void init_hooks(void) {
     fprintf(stderr, "[threshold] Initialized, device UUID: %s\n", uuid);
     fprintf(stderr, "[threshold] Proxy target: %s:%d\n",
             config_get()->proxy_host, config_get()->proxy_port);
+	fprintf(stderr, "[threshold] Protocol mode: %s\n", protocol_mode);
 
     g_hooks_ready = 1;
 }
 
 
-static int should_bypass(const struct sockaddr *addr) {
+static int should_bypass(int fd, const struct sockaddr *addr) {
     // 1. hooks 未就绪则绕过
     if (!g_hooks_ready) return 1;
+	if (!addr) return 1;
     // 2. 只代理 IPv4/IPv6 TCP 连接
-    if (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)
-        return 1;
+	if (addr->sa_family != AF_INET && addr->sa_family != AF_INET6) {
+		return 1;
+	}
+	int socket_type = 0;
+	socklen_t socket_type_len = sizeof(socket_type);
+	if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &socket_type, &socket_type_len) != 0 ||
+		socket_type != SOCK_STREAM) {
+		return 1;
+	}
     // 3. 排除连接到代理服务器自身的请求（防止递归）
     threshold_config_t *cfg = config_get();
     if (addr->sa_family == AF_INET) {
@@ -84,6 +140,13 @@ static int should_bypass(const struct sockaddr *addr) {
     }
 
     return 0;
+}
+/* DNS semantics must remain unchanged. Replacing lookup failures with loopback
+ * can silently redirect traffic to an unrelated local service. */
+int getaddrinfo(const char *node, const char *service,
+                const struct addrinfo *hints, struct addrinfo **res) {
+	if (!real_getaddrinfo) return EAI_SYSTEM;
+	return real_getaddrinfo(node, service, hints, res);
 }
 
 /* 鏋勫缓 proxy 鍦板潃 */
@@ -121,52 +184,12 @@ static void fill_handshake(handshake_packet_t *pkt,
 /*
  * 浠庣紦鍐插尯娑堣垂鏁版嵁锛堜緵 read/send hook 鍐呴儴浣跨敤锛? * 浠?entry 鐨?recv_buf 鎷疯礉鏈€澶?maxlen 瀛楄妭鍒?buf
  * 杩斿洖瀹為檯鎷疯礉瀛楄妭鏁? */
-static int consume_recv_buf(conn_entry_t *entry, void *buf, size_t maxlen) {
-    if (!entry->recv_buf || entry->recv_buf_pos >= entry->recv_buf_len) {
-        /* 缂撳啿鍖虹┖锛岄渶瑕佸厛浠?TLS 璇讳竴涓抚 */
-        free(entry->recv_buf);
-        entry->recv_buf = NULL;
-        entry->recv_buf_len = 0;
-        entry->recv_buf_pos = 0;
-
-        uint8_t status;
-        void *payload = NULL;
-        uint32_t payload_len = 0;
-
-        if (frame_recv(entry->ssl, &status, &payload, &payload_len) != 0) {
-            return -1;  /* 杩炴帴鍏抽棴鎴栭敊璇?*/
-        }
-
-        if (status == STATUS_BLOCKED) {
-            free(payload);
-            errno = ECONNREFUSED;
-            return -1;
-        }
-
-        entry->recv_buf = (char *)payload;  /* frame_recv 宸?malloc */
-        entry->recv_buf_len = payload_len;
-        entry->recv_buf_pos = 0;
-    }
-
-    /* 浠庣紦鍐插尯鎷疯礉鏁版嵁 */
-    uint32_t avail = entry->recv_buf_len - entry->recv_buf_pos;
-    uint32_t to_copy = (uint32_t)(maxlen < avail ? maxlen : avail);
-
-    memcpy(buf, entry->recv_buf + entry->recv_buf_pos, to_copy);
-    entry->recv_buf_pos += to_copy;
-
-    /* 鍏ㄩ儴娑堣垂瀹屽垯閲婃斁 */
-    if (entry->recv_buf_pos >= entry->recv_buf_len) {
-        free(entry->recv_buf);
-        entry->recv_buf = NULL;
-        entry->recv_buf_len = 0;
-        entry->recv_buf_pos = 0;
-    }
-
-    return (int)to_copy;
+static int stream_v1_enabled(void) {
+	return strcmp(config_get()->protocol_mode, "stream_v1") == 0;
 }
 
- /* 处理非阻塞 socket 的 /*
+ /* 处理非阻塞 socket 的 connect。 */
+ /*
    * connect() 是 Linux 系统调用，作用是让一个 socket 连接到远程服务器。
    *
    * 参数说明：
@@ -182,6 +205,16 @@ static int consume_recv_buf(conn_entry_t *entry, void *buf, size_t maxlen) {
    *   然后通过 TLS 加密隧道告诉代理服务器："帮我连到真正的目标"
    */
 int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
+	if (g_init_failed && addr &&
+		(addr->sa_family == AF_INET || addr->sa_family == AF_INET6)) {
+		int socket_type = 0;
+		socklen_t socket_type_len = sizeof(socket_type);
+		if (getsockopt(sockfd, SOL_SOCKET, SO_TYPE, &socket_type, &socket_type_len) == 0 &&
+			socket_type == SOCK_STREAM) {
+			errno = EACCES;
+			return -1;
+		}
+	}
  /*
      * 第一步：判断这个连接要不要走代理
      *
@@ -191,11 +224,14 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
      *   3. 如果目标就是代理服务器自己 → 绕过（否则会死循环！）
      *      （就像你打电话让转接员帮你转接，结果转接到转接员自己，无限循环）
      */
-    if (should_bypass(addr)) {
+	if (should_bypass(sockfd, addr)) {
         return real_connect(sockfd, addr, addrlen);
     }
 
-    fprintf(stderr, "[threshold] connect() intercepted, fd=%d\n", sockfd);
+	fprintf(stderr, "[threshold] connect() intercepted, fd=%d\n", sockfd);
+	int original_flags = fcntl(sockfd, F_GETFL, 0);
+	if (original_flags < 0) original_flags = 0;
+	int app_nonblocking = (original_flags & O_NONBLOCK) != 0;
 
      /*
          * struct sockaddr_in 是 IPv4 地址的结构体，长这样：
@@ -279,8 +315,8 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
                 return -1;
             }
             fprintf(stderr, "[threshold] connect to proxy completed\n");
-            int flags = fcntl(sockfd, F_GETFL, 0);
-            fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
+			int flags = fcntl(sockfd, F_GETFL, 0);
+			if (flags >= 0) fcntl(sockfd, F_SETFL, flags & ~O_NONBLOCK);
         } else {
             perror("[threshold] connect to proxy failed");
             return ret;
@@ -318,7 +354,34 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
      *   1. 把握手包发送给代理服务器
      *   2. 接收代理服务器的响应（成功/被拒绝/频率限制）
      */
-    int hs_status = handshake_send(ssl, &hs);
+	int hs_status = -1;
+	stream_negotiation_t negotiation = {0};
+	unsigned char nonce[DYNKEY_NONCE_LEN];
+	unsigned char token[DYNKEY_TOKEN_LEN];
+	uint8_t auth_mode = dynkey_is_dynkey_mode() ? AUTH_MODE_DYNAMIC_KEY : AUTH_MODE_MTLS;
+	if (auth_mode == AUTH_MODE_DYNAMIC_KEY) {
+		dynkey_ctx_t *dk = dynkey_get_ctx();
+		if (!dk->loaded || RAND_bytes(nonce, sizeof(nonce)) != 1 ||
+			dynkey_compute_token(dk, hs.uuid, nonce, sizeof(nonce), token) != DYNKEY_TOKEN_LEN) {
+			fprintf(stderr, "[threshold] dynkey token computation failed\n");
+			SSL_free(ssl);
+			errno = EACCES;
+			return -1;
+		}
+	}
+
+	if (stream_v1_enabled()) {
+		hs_status = handshake_send_v3(ssl, &hs, auth_mode,
+			auth_mode == AUTH_MODE_DYNAMIC_KEY ? nonce : NULL,
+			auth_mode == AUTH_MODE_DYNAMIC_KEY ? DYNKEY_NONCE_LEN : 0,
+			auth_mode == AUTH_MODE_DYNAMIC_KEY ? token : NULL,
+			auth_mode == AUTH_MODE_DYNAMIC_KEY ? DYNKEY_TOKEN_LEN : 0,
+			&negotiation);
+	} else if (auth_mode == AUTH_MODE_DYNAMIC_KEY) {
+		hs_status = handshake_send_v2(ssl, &hs, nonce, sizeof(nonce), token, sizeof(token));
+	} else {
+		hs_status = handshake_send(ssl, &hs);
+	}
     if (hs_status != STATUS_OK) {
         fprintf(stderr, "[threshold] handshake rejected, status=%d\n", hs_status);
         SSL_shutdown(ssl);
@@ -327,8 +390,19 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
         return -1;
     }
 
-    /* 4. 保存到连接表 */
-    conn_table_set(sockfd, ssl, addr, addrlen);
+	/* Stream I/O uses nonblocking SSL calls under a per-connection owner lock. */
+	int flags = fcntl(sockfd, F_GETFL, 0);
+	if (flags < 0 || fcntl(sockfd, F_SETFL, flags | O_NONBLOCK) != 0) {
+		SSL_free(ssl);
+		errno = EIO;
+		return -1;
+	}
+	uint32_t max_chunk = stream_v1_enabled() ? negotiation.max_chunk_size : MAX_FRAME_PAYLOAD;
+	if (conn_table_set(sockfd, ssl, addr, addrlen, max_chunk, app_nonblocking) != 0) {
+		SSL_free(ssl);
+		errno = EMFILE;
+		return -1;
+	}
 
     fprintf(stderr, "[threshold] Proxy established, target=%s:%d\n",
             hs.ip, hs.port);
@@ -342,11 +416,11 @@ ssize_t write(int fd, const void *buf, size_t count) {
     }
 
     g_in_io = 1;
-    int ret = frame_send(entry->ssl, buf, (uint32_t)count);
+	int ret = conn_entry_send(entry, buf, count);
     g_in_io = 0;
 
     if (ret != 0) {
-        errno = ECONNRESET;
+		if (errno == 0) errno = ECONNRESET;
         return -1;
     }
     return (ssize_t)count;
@@ -362,11 +436,11 @@ ssize_t read(int fd, void *buf, size_t count) {
     }
 
     g_in_io = 1;
-    int n = consume_recv_buf(entry, buf, count);
+	ssize_t n = conn_entry_recv(entry, buf, count, 0);
     g_in_io = 0;
 
     if (n < 0) {
-        errno = ECONNRESET;
+		if (errno == 0) errno = ECONNRESET;
         return -1;
     }
     return (ssize_t)n;
@@ -383,11 +457,11 @@ ssize_t send(int sockfd, const void *buf, size_t len, int flags) {
     }
 
     g_in_io = 1;
-    int ret = frame_send(entry->ssl, buf, (uint32_t)len);
+	int ret = conn_entry_send(entry, buf, len);
     g_in_io = 0;
 
     if (ret != 0) {
-        errno = ECONNRESET;
+		if (errno == 0) errno = ECONNRESET;
         return -1;
     }
     return (ssize_t)len;
@@ -404,11 +478,11 @@ ssize_t recv(int sockfd, void *buf, size_t len, int flags) {
     }
 
     g_in_io = 1;
-    int n = consume_recv_buf(entry, buf, len);
+	ssize_t n = conn_entry_recv(entry, buf, len, flags);
     g_in_io = 0;
 
     if (n < 0) {
-        errno = ECONNRESET;
+		if (errno == 0) errno = ECONNRESET;
         return -1;
     }
     return (ssize_t)n;
@@ -425,11 +499,11 @@ ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
     }
 
     g_in_io = 1;
-    int ret = frame_send(entry->ssl, buf, (uint32_t)len);
+	int ret = conn_entry_send(entry, buf, len);
     g_in_io = 0;
 
     if (ret != 0) {
-        errno = ECONNRESET;
+		if (errno == 0) errno = ECONNRESET;
         return -1;
     }
     return (ssize_t)len;
@@ -444,33 +518,181 @@ ssize_t sendmsg(int sockfd, const struct msghdr *msg, int flags) {
         return real_sendmsg(sockfd, msg, flags);
     }
 
-    size_t total = 0;
-    for (int i = 0; i < (int)msg->msg_iovlen; i++) {
-        total += msg->msg_iov[i].iov_len;
+	if (!msg) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (msg->msg_iovlen > 0 && !msg->msg_iov) {
+		errno = EFAULT;
+		return -1;
+	}
+	size_t total = 0;
+	for (int i = 0; i < (int)msg->msg_iovlen; i++) {
+		if (msg->msg_iov[i].iov_len > SIZE_MAX - total) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+		if (msg->msg_iov[i].iov_len > 0 && !msg->msg_iov[i].iov_base) {
+			errno = EFAULT;
+			return -1;
+		}
+		total += msg->msg_iov[i].iov_len;
     }
-    char *buf = malloc(total);
-    size_t off = 0;
-    for (int i = 0; i < (int)msg->msg_iovlen; i++) {
-        memcpy(buf + off, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len);
+	if (total > UINT32_MAX) {
+		errno = EMSGSIZE;
+		return -1;
+	}
+	char *buf = total == 0 ? NULL : malloc(total);
+	if (total > 0 && !buf) {
+		errno = ENOMEM;
+		return -1;
+	}
+	size_t off = 0;
+	for (int i = 0; i < (int)msg->msg_iovlen; i++) {
+		if (msg->msg_iov[i].iov_len > 0) {
+			memcpy(buf + off, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len);
+		}
         off += msg->msg_iov[i].iov_len;
     }
 
     g_in_io = 1;
-    int ret = frame_send(entry->ssl, buf, (uint32_t)total);
+	int ret = conn_entry_send(entry, buf, total);
     g_in_io = 0;
 
     free(buf);
     if (ret != 0) {
-        errno = ECONNRESET;
+		if (errno == 0) errno = ECONNRESET;
         return -1;
     }
     return (ssize_t)total;
+}
+
+ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
+	conn_entry_t *entry = conn_table_get(fd);
+	if (!entry || g_in_io) return real_writev(fd, iov, iovcnt);
+	if (iovcnt < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (iovcnt > 0 && !iov) {
+		errno = EFAULT;
+		return -1;
+	}
+	size_t total = 0;
+	for (int i = 0; i < iovcnt; i++) {
+		if (iov[i].iov_len > 0 && !iov[i].iov_base) {
+			errno = EFAULT;
+			return -1;
+		}
+		if (iov[i].iov_len > SIZE_MAX - total) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+		total += iov[i].iov_len;
+	}
+	if (total > UINT32_MAX) {
+		errno = EMSGSIZE;
+		return -1;
+	}
+	unsigned char *buf = total == 0 ? NULL : malloc(total);
+	if (total > 0 && !buf) {
+		errno = ENOMEM;
+		return -1;
+	}
+	size_t offset = 0;
+	for (int i = 0; i < iovcnt; i++) {
+		if (iov[i].iov_len > 0) {
+			memcpy(buf + offset, iov[i].iov_base, iov[i].iov_len);
+		}
+		offset += iov[i].iov_len;
+	}
+	g_in_io = 1;
+	int result = conn_entry_send(entry, buf, total);
+	g_in_io = 0;
+	free(buf);
+	return result == 0 ? (ssize_t)total : -1;
+}
+
+ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
+	conn_entry_t *entry = conn_table_get(fd);
+	if (!entry || g_in_io) return real_recvmsg(fd, msg, flags);
+	if (!msg) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (msg->msg_iovlen > 0 && !msg->msg_iov) {
+		errno = EFAULT;
+		return -1;
+	}
+	size_t capacity = 0;
+	for (size_t i = 0; i < msg->msg_iovlen; i++) {
+		if (msg->msg_iov[i].iov_len > 0 && !msg->msg_iov[i].iov_base) {
+			errno = EFAULT;
+			return -1;
+		}
+		if (msg->msg_iov[i].iov_len > SIZE_MAX - capacity) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+		capacity += msg->msg_iov[i].iov_len;
+	}
+	unsigned char *buf = capacity == 0 ? NULL : malloc(capacity);
+	if (capacity > 0 && !buf) {
+		errno = ENOMEM;
+		return -1;
+	}
+	g_in_io = 1;
+	ssize_t received = conn_entry_recv(entry, buf, capacity, flags);
+	g_in_io = 0;
+	if (received > 0 && !(flags & MSG_PEEK)) {
+		size_t remaining = (size_t)received;
+		size_t offset = 0;
+		for (size_t i = 0; i < msg->msg_iovlen && remaining > 0; i++) {
+			size_t copied = msg->msg_iov[i].iov_len < remaining ? msg->msg_iov[i].iov_len : remaining;
+			memcpy(msg->msg_iov[i].iov_base, buf + offset, copied);
+			offset += copied;
+			remaining -= copied;
+		}
+	} else if (received > 0) {
+		size_t remaining = (size_t)received;
+		size_t offset = 0;
+		for (size_t i = 0; i < msg->msg_iovlen && remaining > 0; i++) {
+			size_t copied = msg->msg_iov[i].iov_len < remaining ? msg->msg_iov[i].iov_len : remaining;
+			memcpy(msg->msg_iov[i].iov_base, buf + offset, copied);
+			offset += copied;
+			remaining -= copied;
+		}
+	}
+	free(buf);
+	return received;
+}
+
+int shutdown(int fd, int how) {
+	conn_entry_t *entry = conn_table_get(fd);
+	if (!entry || g_in_io) return real_shutdown(fd, how);
+	if (how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (how == SHUT_WR || how == SHUT_RDWR) {
+		g_in_io = 1;
+		int result = stream_v1_enabled() ? conn_entry_send_fin(entry) : 0;
+		g_in_io = 0;
+		if (result != 0) return -1;
+	}
+	return 0;
 }
 /* 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺? * close() hook
  * 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺?*/
 int close(int fd) {
     if (conn_table_is_proxied(fd)) {
         fprintf(stderr, "[threshold] close() intercepted, fd=%d\n", fd);
+		conn_entry_t *entry = conn_table_get(fd);
+		if (entry && stream_v1_enabled()) {
+			g_in_io = 1;
+			(void)conn_entry_send_fin(entry);
+			g_in_io = 0;
+		}
         conn_table_remove(fd);  /* SSL_shutdown + SSL_free + 娓呯悊缂撳啿鍖?*/
     }
     return real_close(fd);

@@ -1,8 +1,10 @@
 package fingerprint
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"Threshold/pkg/config"
@@ -886,4 +888,74 @@ func TestPrint(t *testing.T) {
 		t.Error("Print() should return non-empty string")
 	}
 	t.Logf("Tree:\n%s", output)
+}
+
+func TestRegisterCopiesInputAndMatchResult(t *testing.T) {
+	tree, cleanup := newTestTree(t, "strict")
+	defer cleanup()
+	uuid := "immutable-device"
+	osName := "linux"
+	fp := types.DeviceFingerprint{UUID: &uuid, OS: &osName}
+	if err := tree.Register("copy-input", fp); err != nil {
+		t.Fatal(err)
+	}
+	uuid = "mutated-device"
+	osName = "windows"
+	original := types.DeviceFingerprint{UUID: strPtr("immutable-device"), OS: strPtr("linux")}
+	result := tree.Match(original)
+	if !result.Matched {
+		t.Fatal("caller mutation changed registered fingerprint")
+	}
+	*result.Device.OS = "tampered-result"
+	if !tree.Match(original).Matched {
+		t.Fatal("MatchResult mutation changed registered fingerprint")
+	}
+}
+
+func TestRegisterReplacesExistingUUIDPath(t *testing.T) {
+	tree, cleanup := newTestTree(t, "strict")
+	defer cleanup()
+	oldFP := types.DeviceFingerprint{UUID: strPtr("replace-device"), OS: strPtr("linux")}
+	newFP := types.DeviceFingerprint{UUID: strPtr("replace-device"), OS: strPtr("windows")}
+	if err := tree.Register("replace-old", oldFP); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Register("replace-new", newFP); err != nil {
+		t.Fatal(err)
+	}
+	if tree.Match(oldFP).Matched {
+		t.Fatal("old fingerprint path remained valid after replacement")
+	}
+	if !tree.Match(newFP).Matched {
+		t.Fatal("replacement fingerprint did not match")
+	}
+}
+
+func TestTreeConcurrentReadWrite(t *testing.T) {
+	tree, cleanup := newTestTree(t, "standard")
+	defer cleanup()
+	var wg sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		worker := worker
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for iteration := 0; iteration < 25; iteration++ {
+				uuid := fmt.Sprintf("race-%d-%d", worker, iteration)
+				fp := types.DeviceFingerprint{UUID: strPtr(uuid), OS: strPtr("linux"), IP: strPtr("127.0.0.1")}
+				if err := tree.Register(uuid+"-put", fp); err != nil {
+					t.Errorf("register: %v", err)
+					return
+				}
+				_ = tree.Match(fp)
+				_ = tree.ListDevices(10)
+				_ = tree.Print()
+				if err := tree.Unregister(uuid+"-delete", fp); err != nil {
+					t.Errorf("unregister: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

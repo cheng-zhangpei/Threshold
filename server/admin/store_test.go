@@ -114,3 +114,46 @@ func TestAdmin_Verify_BeforeInit(t *testing.T) {
 		t.Fatal("expected error before init")
 	}
 }
+
+func TestDeviceAuthModeRoundTripAndList(t *testing.T) {
+	s, cleanup := setupAdminStore(t)
+	defer cleanup()
+
+	if err := s.SetDeviceAuthMode("device-1", "dynamic_key"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.GetDeviceAuthMode("device-1"); got != "dynamic_key" {
+		t.Fatalf("mode=%q, want dynamic_key", got)
+	}
+	records := s.ListDeviceAuthModes()
+	if len(records) != 1 || records[0].UUID != "device-1" || records[0].AuthMode != "dynamic_key" {
+		t.Fatalf("unexpected records: %+v", records)
+	}
+}
+
+func TestDeviceAuthModeRejectsInvalidInput(t *testing.T) {
+	s, cleanup := setupAdminStore(t)
+	defer cleanup()
+
+	if err := s.SetDeviceAuthMode("", "mtls"); err == nil {
+		t.Fatal("empty UUID was accepted")
+	}
+	if err := s.SetDeviceAuthMode("device-1", "plaintext"); err == nil {
+		t.Fatal("unknown auth mode was accepted")
+	}
+}
+
+func TestParseAuthModeFailsClosed(t *testing.T) {
+	for _, data := range [][]byte{
+		[]byte(`not-json`),
+		[]byte(`{"uuid":"device-1"}`),
+		[]byte(`{"uuid":"device-1","auth_mode":"plaintext"}`),
+	} {
+		if got := parseAuthMode(data); got != "" {
+			t.Fatalf("parseAuthMode(%q)=%q", data, got)
+		}
+	}
+	if got := parseAuthMode([]byte(`{"uuid":"device-1","auth_mode":"mtls"}`)); got != "mtls" {
+		t.Fatalf("valid mode=%q", got)
+	}
+}

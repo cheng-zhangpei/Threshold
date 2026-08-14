@@ -12,6 +12,7 @@ void config_load(threshold_config_t *cfg) {
     const char *uuid    = getenv(ENV_DEVICE_UUID);
     const char *ccert   = getenv(ENV_CLIENT_CERT);
     const char *ckey    = getenv(ENV_CLIENT_KEY);
+	const char *protocol = getenv(ENV_PROTOCOL_MODE);
 
     cfg->proxy_host           = host  ? host  : DEFAULT_PROXY_HOST;
     cfg->proxy_port           = port  ? atoi(port) : DEFAULT_PROXY_PORT;
@@ -19,6 +20,7 @@ void config_load(threshold_config_t *cfg) {
     cfg->device_uuid_override = uuid  ? uuid  : NULL;
     cfg->client_cert_path     = ccert ? ccert : DEFAULT_CLIENT_CERT;
     cfg->client_key_path      = ckey  ? ckey  : DEFAULT_CLIENT_KEY;
+	cfg->protocol_mode         = protocol ? protocol : DEFAULT_PROTOCOL_MODE;
 }
 
 threshold_config_t *config_get(void) {

@@ -1,6 +1,9 @@
 package identity
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
 
 // ============================================================
 // 2.1 X-App-ID 注入 + 防伪造
@@ -37,7 +40,7 @@ func (in *Injector) Inject(headers map[string]string, appID string) map[string]s
 
 	for k, v := range headers {
 		// 永远丢弃客户端的同名 Header，不允许配置关闭
-		if k == in.cfg.Header {
+		if strings.EqualFold(k, in.cfg.Header) {
 			continue
 		}
 		result[k] = v

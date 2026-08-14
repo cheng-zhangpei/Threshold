@@ -596,6 +596,35 @@ func (h *Handler) ReloadSecurityRuntime(ctx context.Context, req *pb.ReloadSecur
 	return &pb.ReloadSecurityRuntimeResponse{Success: true, ReloadedAt: now}, nil
 }
 
+// GetSecurityRuntimeStatus 返回可安全用于管理面的运行时快照。该接口不返回
+// manifest 内容、请求数据、污点状态或策略正文。
+func (h *Handler) GetSecurityRuntimeStatus(ctx context.Context, req *pb.GetSecurityRuntimeStatusRequest) (*pb.GetSecurityRuntimeStatusResponse, error) {
+	if err := h.validateAdminToken(req.GetToken()); err != nil {
+		return &pb.GetSecurityRuntimeStatusResponse{Enabled: false, Reason: err.Error()}, nil
+	}
+	if h.runtime == nil {
+		return &pb.GetSecurityRuntimeStatusResponse{Enabled: false, Reason: "security runtime not enabled"}, nil
+	}
+	response := &pb.GetSecurityRuntimeStatusResponse{Enabled: true}
+	if aware, ok := h.runtime.(security.SidecarAware); ok {
+		for _, item := range aware.Sidecars() {
+			response.Sidecars = append(response.Sidecars, &pb.RuntimeSidecarStatus{
+				Name: item.Name, Type: item.Type, Endpoint: item.Endpoint, Stage: string(item.Stage),
+				Enabled: item.Enabled, FailClosed: item.FailClosed, TimeoutMs: int32(item.TimeoutMS),
+			})
+		}
+	}
+	if aware, ok := h.runtime.(security.SAGEDomainAware); ok {
+		for _, item := range aware.SAGEDomains() {
+			response.SageDomains = append(response.SageDomains, &pb.SAGEDomainRuntimeStatus{
+				Id: item.ID, State: string(item.State), AppId: item.AppID, PathPrefix: item.PathPrefix,
+				Sidecar: item.Sidecar, Manifest: item.Manifest, DomainVersion: item.DomainVersion, Reason: item.Reason,
+			})
+		}
+	}
+	return response, nil
+}
+
 func logReloadConfig(cfgPath string, sr *config.SecurityRuntimeConfig) {
 	log.Printf("[RELOAD] ===== security runtime reloaded from %s =====", cfgPath)
 	log.Printf("[RELOAD]   Upstream Apps: %d", len(sr.Upstream.Apps))
@@ -614,6 +643,7 @@ func logReloadConfig(cfgPath string, sr *config.SecurityRuntimeConfig) {
 			f.App, f.StripHeaders, f.StripCookies, f.CookieDomain)
 	}
 	log.Printf("[RELOAD]   Identity Header: %s", sr.Identity.Header)
+	log.Printf("[RELOAD]   Sidecars: %d, SAGE Domains: %d", len(sr.Sidecars.Sidecars), len(sr.SAGEDomains.Domains))
 	log.Printf("[RELOAD] ======================================================")
 }
 

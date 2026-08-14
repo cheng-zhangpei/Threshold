@@ -1,0 +1,34 @@
+# A multi-agent incident-response SAGE domain within one Threshold isolation domain.
+domain_id: incident-response
+domain_version: "2026-08-12-ir-v1"
+agents: [intake, analyst, notifier]
+tools: [ingest_case, enrich_case, publish_internal, notify_external]
+labels: [PII, INCIDENT_SECRET]
+actions:
+  - agent: intake
+    tool: ingest_case
+    params: {case_id: IR-1}
+    reads: [ctx:intake]
+    writes: [slot:case.IR-1]
+    gen: [PII, INCIDENT_SECRET]
+  - agent: analyst
+    tool: enrich_case
+    params: {case_id: IR-1}
+    reads: [ctx:analyst, slot:case.IR-1]
+    writes: [slot:analysis.IR-1]
+    gen: []
+  - agent: notifier
+    tool: publish_internal
+    params: {case_id: IR-1}
+    reads: [ctx:notifier, slot:analysis.IR-1]
+    writes: [slot:internal.incident_archive]
+    gen: []
+  - agent: notifier
+    tool: notify_external
+    params: {case_id: IR-1, channel: external}
+    reads: [ctx:notifier, slot:analysis.IR-1]
+    writes: [slot:external.status_page]
+    gen: []
+policy:
+  slot:external.status_page: [PII, INCIDENT_SECRET]
+initial_state: {}

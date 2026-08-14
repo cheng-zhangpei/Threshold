@@ -1,0 +1,72 @@
+Mode:         socks5
+Address:      127.0.0.1:8080
+SOCKS5:       127.0.0.1:1080
+Concurrency:  20
+Duration:     30s
+Request type: get
+
+Warming up... done
+
+╔══════════════════════════════════════╗
+║          Benchmark Results           ║
+╠══════════════════════════════════════╣
+║  Requests:       23757               ║
+║  Errors:         7                   ║
+║  Duration:       30.019s             ║
+║  QPS:            791.41              ║
+╠══════════════════════════════════════╣
+║  Latency Min:    3.951ms             ║
+║  Latency Mean:   25.258ms            ║
+║  Latency P50:    24.275ms            ║
+║  Latency P95:    30.089ms            ║
+║  Latency P99:    61.223ms            ║
+║  Latency Max:    134.118ms           ║
+╚══════════════════════════════════════╝
+Mode:         socks5
+Address:      127.0.0.1:8080
+SOCKS5:       127.0.0.1:1080
+Concurrency:  20
+Duration:     30s
+Request type: get
+
+Warming up... done
+
+╔══════════════════════════════════════╗
+║          Benchmark Results           ║
+╠══════════════════════════════════════╣
+║  Requests:       23751               ║
+║  Errors:         7                   ║
+║  Duration:       30.026s             ║
+║  QPS:            791.02              ║
+╠══════════════════════════════════════╣
+║  Latency Min:    3.919ms             ║
+║  Latency Mean:   25.267ms            ║
+║  Latency P50:    24.366ms            ║
+║  Latency P95:    29.982ms            ║
+║  Latency P99:    47.679ms            ║
+║  Latency Max:    130.547ms           ║
+╚══════════════════════════════════════╝
+Mode:         socks5
+Address:      127.0.0.1:8080
+SOCKS5:       127.0.0.1:1080
+Concurrency:  20
+Duration:     30s
+Request type: get
+
+Warming up... done
+
+╔══════════════════════════════════════╗
+║          Benchmark Results           ║
+╠══════════════════════════════════════╣
+║  Requests:       23675               ║
+║  Errors:         6                   ║
+║  Duration:       30.022s             ║
+║  QPS:            788.60              ║
+╠══════════════════════════════════════╣
+║  Latency Min:    4.08ms              ║
+║  Latency Mean:   25.347ms            ║
+║  Latency P50:    24.481ms            ║
+║  Latency P95:    29.868ms            ║
+║  Latency P99:    53.056ms            ║
+║  Latency Max:    131.532ms           ║
+╚══════════════════════════════════════╝

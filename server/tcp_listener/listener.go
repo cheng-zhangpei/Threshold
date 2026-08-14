@@ -1,15 +1,18 @@
 package tcplistener
 
 import (
-	"Threshold/pkg/dynkey
+	"Threshold/pkg/dynkey"
 	"Threshold/pkg/types"
 	"Threshold/server/fingerprint"
+	servernode "Threshold/server/node"
 	"Threshold/server/portrait"
 	"Threshold/server/router/router_v2"
 	"Threshold/server/security"
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -130,6 +133,7 @@ type Deps struct {
 	Router   *router_v2.Router
 	Engine   DecisionEvaluator
 	Portrait *portrait.Store
+	Node     *servernode.Node // v3 入口：Region 准入 + Node 共享 SR
 	Runtime  security.Runtime // 可选，nil 时走原始转发
 	DynKey   *dynkey.Manager  // 可选，nil 时不启用动态密钥
 }
@@ -367,13 +371,20 @@ type Listener struct {
 	pool      *ConnPool        // mTLS 连接池（现有）
 	dynPool   *ConnPool        // 动态密钥连接池（新增）
 	dynKey    *dynkey.Manager  // 动态密钥管理器（新增，可选）
-	ln        net.Listener
 	closeCh   chan struct{}
 	closeOnce sync.Once
+	readyCh   chan struct{}
+	readyOnce sync.Once
 	sem       chan struct{}
 	wg        sync.WaitGroup
 	limiter   *ClientRateLimiter
 	mu        sync.Mutex // 保护 cfg/limiter 热加载
+	runtimeMu sync.RWMutex
+
+	lifecycleMu sync.Mutex
+	ln          net.Listener
+	conns       map[net.Conn]struct{}
+	closing     bool
 }
 
 func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
@@ -387,8 +398,10 @@ func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 		runtime: deps.Runtime,
 		pool:    NewConnPool(&cfg),
 		closeCh: make(chan struct{}),
+		readyCh: make(chan struct{}),
 		sem:     make(chan struct{}, cfg.MaxConns),
 		limiter: NewClientRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
+		conns:   make(map[net.Conn]struct{}),
 	}
 
 	// 动态密钥：创建专用连接池
@@ -411,14 +424,62 @@ func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 
 // SetRuntime 动态更新安全运行时（热加载时由外部调用）
 func (l *Listener) SetRuntime(rt security.Runtime) {
+	l.runtimeMu.Lock()
 	l.runtime = rt
+	l.runtimeMu.Unlock()
 }
+
+func (l *Listener) getRuntime() security.Runtime {
+	l.runtimeMu.RLock()
+	defer l.runtimeMu.RUnlock()
+	return l.runtime
+}
+
+// Ready is closed after the TLS listener has successfully bound its address.
+// A Start error can occur before Ready is closed, so callers should wait on
+// Ready and the Start result together.
+func (l *Listener) Ready() <-chan struct{} {
+	return l.readyCh
+}
+
+func (l *Listener) registerConn(conn net.Conn) bool {
+	l.lifecycleMu.Lock()
+	defer l.lifecycleMu.Unlock()
+	if l.closing {
+		return false
+	}
+	l.wg.Add(1)
+	l.conns[conn] = struct{}{}
+	return true
+}
+
+func (l *Listener) unregisterConn(conn net.Conn) {
+	l.lifecycleMu.Lock()
+	delete(l.conns, conn)
+	l.lifecycleMu.Unlock()
+	l.wg.Done()
+}
+
 func (l *Listener) Close() {
 	l.closeOnce.Do(func() {
 		close(l.closeCh)
-		if l.ln != nil {
-			l.ln.Close()
+
+		l.lifecycleMu.Lock()
+		l.closing = true
+		ln := l.ln
+		active := make([]net.Conn, 0, len(l.conns))
+		for conn := range l.conns {
+			active = append(active, conn)
 		}
+		l.lifecycleMu.Unlock()
+
+		if ln != nil {
+			_ = ln.Close()
+		}
+		for _, conn := range active {
+			_ = conn.Close()
+		}
+
 		done := make(chan struct{})
 		go func() {
 			l.wg.Wait()
@@ -431,6 +492,9 @@ func (l *Listener) Close() {
 			log.Printf("[tcplistener] shutdown timeout, forcing close")
 		}
 		l.pool.Close()
+		if l.dynPool != nil {
+			l.dynPool.Close()
+		}
 	})
 }
 
@@ -448,15 +512,15 @@ func (l *Listener) Start() error {
 	if l.cfg.CACertFile != "" {
 		caCert, err := os.ReadFile(l.cfg.CACertFile)
 		if err != nil {
-			log.Printf("[tcplistener] WARN: failed to load CA cert: %v", err)
-		} else {
-			pool := x509.NewCertPool()
-			if pool.AppendCertsFromPEM(caCert) {
-				tlsCfg.ClientCAs = pool
-				tlsCfg.ClientAuth = tls.RequestClientCert
-				log.Printf("[tcplistener] mTLS enabled (CA=%s)", l.cfg.CACertFile)
-			}
+			return fmt.Errorf("load client CA cert: %w", err)
 		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caCert) {
+			return fmt.Errorf("parse client CA cert %s: no certificates found", l.cfg.CACertFile)
+		}
+		tlsCfg.ClientCAs = pool
+		tlsCfg.ClientAuth = tls.VerifyClientCertIfGiven
+		log.Printf("[tcplistener] client certificate verification enabled (CA=%s)", l.cfg.CACertFile)
 	}
 
 	if tlsCfg.ClientAuth == tls.NoClientCert {
@@ -467,8 +531,25 @@ func (l *Listener) Start() error {
 	if err != nil {
 		return fmt.Errorf("tls listen on %s: %w", l.cfg.ListenAddr, err)
 	}
+
+	l.lifecycleMu.Lock()
+	if l.closing {
+		l.lifecycleMu.Unlock()
+		_ = ln.Close()
+		return nil
+	}
 	l.ln = ln
-	defer ln.Close()
+	l.readyOnce.Do(func() { close(l.readyCh) })
+	l.lifecycleMu.Unlock()
+
+	defer func() {
+		_ = ln.Close()
+		l.lifecycleMu.Lock()
+		if l.ln == ln {
+			l.ln = nil
+		}
+		l.lifecycleMu.Unlock()
+	}()
 
 	log.Printf("[tcplistener] listening on %s (TLS)", l.cfg.ListenAddr)
 
@@ -487,11 +568,18 @@ func (l *Listener) Start() error {
 
 		select {
 		case l.sem <- struct{}{}:
-			l.wg.Add(1)
-			go func() {
-				defer func() { <-l.sem; l.wg.Done() }()
-				l.handle(conn.(*tls.Conn))
-			}()
+			if !l.registerConn(conn) {
+				<-l.sem
+				_ = conn.Close()
+				continue
+			}
+			go func(tlsConn *tls.Conn) {
+				defer func() {
+					<-l.sem
+					l.unregisterConn(tlsConn)
+				}()
+				l.handle(tlsConn)
+			}(conn.(*tls.Conn))
 		default:
 			conn.Close()
 			log.Printf("[tcplistener] connection rejected: at capacity")
@@ -521,6 +609,11 @@ func (l *Listener) handle(conn *tls.Conn) {
 		return
 	}
 	conn.SetDeadline(time.Time{})
+
+	if isStreamV3Handshake(raw) {
+		l.handleStreamV1(conn, remote, raw)
+		return
+	}
 
 	// 解析握手包（自动识别 v1/v2）
 	hs, err := parseHandshakeExtended(raw)
@@ -604,7 +697,7 @@ func (l *Listener) handle(conn *tls.Conn) {
 			return
 		}
 
-		if l.limiter != nil && !l.limiter.Allow(hs.UUID) {
+		if !l.allowDevice(hs.UUID) {
 			log.Printf("[tcplistener] rate limited: uuid=%s", hs.UUID)
 			writeRespFrame(conn, StatusLimited, nil)
 			continue
@@ -615,8 +708,8 @@ func (l *Listener) handle(conn *tls.Conn) {
 }
 
 func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remote string, reqData []byte, authMode byte) {
-	if l.runtime != nil {
-		resp := l.runtime.Process(&security.ForwardRequest{
+	if rt := l.getRuntime(); rt != nil {
+		resp := rt.Process(&security.ForwardRequest{
 			ConnID:     connID,
 			DeviceUUID: deviceUUID,
 			Target:     target,
@@ -636,6 +729,254 @@ func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remot
 	} else {
 		l.forwardWithPool(conn, target, reqData, authMode)
 	}
+}
+
+func isStreamV3Handshake(raw []byte) bool {
+	return len(raw) >= 3 && raw[0] == Magic0 && raw[1] == Magic1 && raw[2] == VersionV3
+}
+
+// handleStreamV1 是 Stream Handshake V3 的生产入口。固定顺序为：解析与
+// 能力协商 → 认证 → Node/Region/SR 准入 → 限流 → 目标 Dial → 返回 OK →
+// 启动双向 StreamSession。任何前置步骤失败都不得连接目标地址。
+func (l *Listener) handleStreamV1(conn *tls.Conn, remote string, raw []byte) {
+	hs, err := parseHandshakeV3(raw)
+	if err != nil {
+		log.Printf("[tcplistener] parse v3 handshake: %v", err)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
+		return
+	}
+
+	negotiation, err := negotiateStreamV1(hs, SupportedStreamCapabilities, uint32(l.cfg.MaxPayloadSize))
+	if err != nil {
+		log.Printf("[tcplistener] v3 capability negotiation rejected uuid=%s: %v", hs.UUID, err)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
+		return
+	}
+	log.Printf("[tcplistener] v3 capability negotiation accepted: uuid=%s target=%s auth=%s required=0x%08x optional=0x%08x selected=0x%08x max_chunk=%d",
+		hs.UUID, hs.Target, authModeStr(hs.AuthMode), uint32(hs.RequiredCapabilities),
+		uint32(hs.OptionalCapabilities), uint32(negotiation.SelectedCapabilities), negotiation.MaxChunkSize)
+	if err := l.authenticateStream(conn, hs); err != nil {
+		log.Printf("[tcplistener] v3 authentication rejected uuid=%s: %v", hs.UUID, err)
+		_ = writeRespFrame(conn, StatusAuthFailed, nil)
+		if l.alert != nil {
+			l.alert.PutSimple(hs.UUID, err.Error())
+		}
+		return
+	}
+	log.Printf("[tcplistener] v3 authentication accepted: uuid=%s auth=%s remote=%s",
+		hs.UUID, authModeStr(hs.AuthMode), remote)
+
+	connID := fmt.Sprintf("stream-%s-%s-%d", authModeStr(hs.AuthMode), hs.UUID, time.Now().UnixNano())
+	target := ""
+	appID := ""
+	var regionLog string
+	if l.deps.Node != nil {
+		// 生产装配必须走 Node，使 Region 指纹准入严格发生在 SR 路由之前。
+		// Fingerprint 从已完成 TLS 的连接身份构造，不接受客户端额外提交 IP。
+		fp, err := streamFingerprint(hs.UUID, remote)
+		if err != nil {
+			log.Printf("[tcplistener] v3 invalid remote identity uuid=%s: %v", hs.UUID, err)
+			_ = writeRespFrame(conn, StatusBlocked, nil)
+			return
+		}
+		plan, err := l.deps.Node.AuthorizeStream(context.Background(), servernode.StreamRequest{
+			ConnID:      connID,
+			DeviceUUID:  hs.UUID,
+			Target:      hs.Target,
+			Fingerprint: fp,
+		})
+		if err != nil {
+			if errors.Is(err, servernode.ErrFingerprintRejected) {
+				log.Printf("[tcplistener] FINGERPRINT REJECTED uuid=%s: %v", hs.UUID, err)
+				if l.alert != nil {
+					l.alert.PutSimple(hs.UUID, "mode3 fingerprint mismatch")
+				}
+			} else {
+				log.Printf("[tcplistener] v3 node authorization rejected uuid=%s target=%s: %v", hs.UUID, hs.Target, err)
+			}
+			_ = writeRespFrame(conn, StatusBlocked, nil)
+			return
+		}
+		for _, diff := range plan.Match.AuditDiffs {
+			log.Printf("[AUDIT] UUID=%s %s drift: %s → %s (path=%s)", hs.UUID, diff.Dimension, diff.Registered, diff.Actual, plan.Match.MatchPath)
+		}
+		target = plan.Target
+		appID = plan.AppID
+		regionLog = fmt.Sprintf(" region=%d epoch=%d slot=%d", plan.Route.Descriptor.RegionID, plan.Route.Descriptor.Epoch, plan.Route.Slot)
+		log.Printf("[tcplistener] v3 node authorization accepted: connID=%s node_id=%s uuid=%s region=%d epoch=%d slot=%d app=%s target=%s",
+			connID, l.deps.Node.ID(), hs.UUID, plan.Route.Descriptor.RegionID,
+			plan.Route.Descriptor.Epoch, plan.Route.Slot, appID, target)
+	} else {
+		// 仅保留给聚焦 Listener 的旧测试/嵌入式装配；主程序始终注入 Node。
+		if !l.matchFingerprint(hs.UUID, remote) {
+			_ = writeRespFrame(conn, StatusBlocked, nil)
+			return
+		}
+	}
+	if !l.allowDevice(hs.UUID) {
+		log.Printf("[tcplistener] v3 rate limited uuid=%s", hs.UUID)
+		_ = writeRespFrame(conn, StatusLimited, nil)
+		return
+	}
+	if l.deps.Node == nil {
+		// 与上面的兼容分支配套；生产路径已由 Node 返回不可变 StreamPlan。
+		target, appID, err = l.planStream(connID, hs.UUID, hs.Target)
+		if err != nil {
+			log.Printf("[tcplistener] v3 route rejected uuid=%s target=%s: %v", hs.UUID, hs.Target, err)
+			_ = writeRespFrame(conn, StatusBlocked, nil)
+			return
+		}
+	}
+
+	// 一次 StreamSession 对应一个专属目标 TCP 连接。这里不能复用 Legacy
+	// Pool，否则不同客户端的有状态字节流会互相污染。
+	dialStarted := time.Now()
+	upstream, err := net.DialTimeout("tcp", target, l.cfg.DialTimeout)
+	if err != nil {
+		log.Printf("[tcplistener] v3 target dial failed: connID=%s uuid=%s target=%s duration=%s err=%v",
+			connID, hs.UUID, target, time.Since(dialStarted), err)
+		_ = writeRespFrame(conn, StatusError, nil)
+		return
+	}
+	log.Printf("[tcplistener] v3 target dial connected: connID=%s uuid=%s target=%s duration=%s",
+		connID, hs.UUID, target, time.Since(dialStarted))
+
+	payload, err := marshalStreamNegotiation(*negotiation)
+	if err != nil {
+		_ = upstream.Close()
+		log.Printf("[tcplistener] v3 negotiation encode failed: %v", err)
+		_ = writeRespFrame(conn, StatusError, nil)
+		return
+	}
+	// 必须在目标连接和协商响应均准备好以后才能返回 OK；否则客户端会把
+	// 一个实际未建立的代理连接误判为可用 socket。
+	conn.SetWriteDeadline(time.Now().Add(l.cfg.WriteTimeout))
+	if err := writeRespFrame(conn, StatusOK, payload); err != nil {
+		_ = upstream.Close()
+		return
+	}
+	conn.SetWriteDeadline(time.Time{})
+
+	session, err := NewStreamSession(conn, upstream, StreamSessionConfig{
+		MaxChunkSize: uint32ToInt(negotiation.MaxChunkSize),
+		ErrorDetail:  negotiation.SelectedCapabilities&CapabilityErrorDetail != 0,
+		StallTimeout: l.cfg.WriteTimeout,
+	})
+	if err != nil {
+		_ = upstream.Close()
+		log.Printf("[tcplistener] v3 session init failed: %v", err)
+		return
+	}
+	log.Printf("[tcplistener] stream session: connID=%s uuid=%s app=%s target=%s%s", connID, hs.UUID, appID, target, regionLog)
+	sessionStarted := time.Now()
+	if err := session.Run(context.Background()); err != nil {
+		log.Printf("[tcplistener] stream session end: connID=%s uuid=%s target=%s duration=%s result=error err=%v",
+			connID, hs.UUID, target, time.Since(sessionStarted), err)
+	} else {
+		log.Printf("[tcplistener] stream session end: connID=%s uuid=%s target=%s duration=%s result=closed",
+			connID, hs.UUID, target, time.Since(sessionStarted))
+	}
+}
+
+// streamFingerprint 从 TLS 连接的远端地址构建设备现场指纹。远端地址无法
+// 解析时 fail-closed，不能用空 IP 绕过 Region 的指纹策略。
+func streamFingerprint(deviceUUID, remote string) (types.DeviceFingerprint, error) {
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		return types.DeviceFingerprint{}, fmt.Errorf("split remote address %q: %w", remote, err)
+	}
+	return types.DeviceFingerprint{UUID: strPtr(deviceUUID), OS: strPtr("linux"), IP: strPtr(host)}, nil
+}
+
+// authenticateStream 验证 v3 声明的认证材料。mTLS 还会把证书 CN 与 UUID
+// 绑定；逐设备权威 AuthMode 的比对尚未接入，详见协议边界文档。
+func (l *Listener) authenticateStream(conn *tls.Conn, hs *HandshakeV3) error {
+	switch hs.AuthMode {
+	case AuthModeDynKey:
+		if l.dynKey == nil {
+			return fmt.Errorf("dynamic key not enabled on server")
+		}
+		if !l.dynKey.Verify(hs.UUID, hs.Nonce, hs.Token) {
+			return fmt.Errorf("dynamic key verification failed")
+		}
+		return nil
+	case AuthModeMTLS:
+		if l.cfg.CACertFile == "" {
+			return fmt.Errorf("mTLS requires a configured client CA")
+		}
+		state := conn.ConnectionState()
+		if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
+			return fmt.Errorf("verified client certificate required")
+		}
+		if identity := state.PeerCertificates[0].Subject.CommonName; identity != hs.UUID {
+			return fmt.Errorf("client certificate identity %q does not match uuid %q", identity, hs.UUID)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported auth mode %d", hs.AuthMode)
+	}
+}
+
+func (l *Listener) matchFingerprint(deviceUUID, remote string) bool {
+	if l.fp == nil {
+		return true
+	}
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		log.Printf("[tcplistener] invalid remote address uuid=%s remote=%s: %v", deviceUUID, remote, err)
+		return false
+	}
+	fp := types.DeviceFingerprint{
+		UUID: strPtr(deviceUUID),
+		OS:   strPtr("linux"),
+		IP:   strPtr(host),
+	}
+	result := l.fp.Match(fp)
+	if !result.Matched {
+		log.Printf("[tcplistener] FINGERPRINT REJECTED uuid=%s ip=%s", deviceUUID, host)
+		if l.alert != nil {
+			l.alert.PutSimple(deviceUUID, "mode3 fingerprint mismatch")
+		}
+		return false
+	}
+	for _, d := range result.AuditDiffs {
+		log.Printf("[AUDIT] UUID=%s %s drift: %s → %s (path=%s)", deviceUUID, d.Dimension, d.Registered, d.Actual, result.MatchPath)
+	}
+	return true
+}
+
+func (l *Listener) allowDevice(deviceUUID string) bool {
+	l.mu.Lock()
+	limiter := l.limiter
+	l.mu.Unlock()
+	return limiter == nil || limiter.Allow(deviceUUID)
+}
+
+func (l *Listener) planStream(connID, deviceUUID, target string) (string, string, error) {
+	rt := l.getRuntime()
+	if rt == nil {
+		return target, "direct", nil
+	}
+	planner, ok := rt.(security.StreamPlanner)
+	if !ok {
+		return "", "", fmt.Errorf("configured security runtime does not support Stream V1 planning")
+	}
+	plan, err := planner.PlanStream(&security.StreamRequest{
+		ConnID:     connID,
+		DeviceUUID: deviceUUID,
+		Target:     target,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if plan == nil || plan.Target == "" {
+		return "", "", fmt.Errorf("security runtime returned an empty stream plan")
+	}
+	return plan.Target, plan.AppID, nil
+}
+
+func uint32ToInt(value uint32) int {
+	return int(value)
 }
 
 // isSecurityDeny 判断是否为安全策略拒绝（vs 网络/上游错误）
@@ -774,9 +1115,11 @@ func (l *Listener) Reload(cfg ListenerReloadConfig) error {
 			l.cfg.RateLimitBurst = *cfg.RateLimitBurst
 		}
 		l.limiter = NewClientRateLimiter(l.cfg.RateLimitPerSec, l.cfg.RateLimitBurst)
+		perSec := l.cfg.RateLimitPerSec
+		burst := l.cfg.RateLimitBurst
 		l.mu.Unlock()
 		log.Printf("[tcplistener] rate limiter reloaded: per_sec=%d burst=%d",
-			l.cfg.RateLimitPerSec, l.cfg.RateLimitBurst)
+			perSec, burst)
 	}
 
 	return nil

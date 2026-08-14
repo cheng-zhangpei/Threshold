@@ -14,6 +14,7 @@ const (
 	Version byte = 0x01
 
 	VersionV2 byte = 0x02 // 动态密钥握手包版本
+	VersionV3 byte = 0x03 // Stream V1 能力协商版本
 
 	AddrIPv4 byte = 0x01
 	AddrIPv6 byte = 0x02
@@ -23,8 +24,10 @@ const (
 	StatusLimited    byte = 0x02
 	StatusError      byte = 0x03 // 网络/上游错误（区别于安全阻断）
 	StatusAuthFailed byte = 0x04 // 动态密钥验证失败
+	StatusEOF        byte = 0x05 // Stream V1 上游读方向正常结束
 
 	MaxPayloadSize = 1 << 20 // 1MB
+	MaxUUIDLen     = 64
 
 	// 动态密钥认证模式常量
 	AuthModeMTLS   byte = 0x00 // mTLS（现有）
@@ -58,10 +61,12 @@ type HandshakeV2 struct {
 // authModeStr 返回认证模式的字符串表示
 func authModeStr(mode byte) string {
 	switch mode {
+	case AuthModeMTLS:
+		return "mtls"
 	case AuthModeDynKey:
 		return "dynkey"
 	default:
-		return "mtls"
+		return "unknown"
 	}
 }
 
@@ -89,8 +94,99 @@ func writeRespFrame(w io.Writer, status byte, payload []byte) error {
 	buf[0] = status
 	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
 	copy(buf[5:], payload)
-	_, err := w.Write(buf)
-	return err
+	return writeFull(w, buf)
+}
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if n > 0 {
+			data = data[n:]
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+
+func parseHandshakeCommon(data []byte, allowedVersions ...byte) (Handshake, byte, int, error) {
+	if len(data) < 4 {
+		return Handshake{}, 0, 0, fmt.Errorf("handshake too short: %d bytes", len(data))
+	}
+	if data[0] != Magic0 || data[1] != Magic1 {
+		return Handshake{}, 0, 0, fmt.Errorf("bad magic: 0x%02x 0x%02x", data[0], data[1])
+	}
+
+	version := data[2]
+	allowed := false
+	for _, candidate := range allowedVersions {
+		if version == candidate {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return Handshake{}, 0, 0, fmt.Errorf("unsupported version: %d", version)
+	}
+
+	off := 3
+	uuidLen := int(data[off])
+	off++
+	if uuidLen == 0 {
+		return Handshake{}, 0, 0, fmt.Errorf("uuid is empty")
+	}
+	if uuidLen > MaxUUIDLen {
+		return Handshake{}, 0, 0, fmt.Errorf("uuid too long: %d (limit %d)", uuidLen, MaxUUIDLen)
+	}
+	if off+uuidLen > len(data) {
+		return Handshake{}, 0, 0, fmt.Errorf("uuid overflows packet")
+	}
+	uuid := string(data[off : off+uuidLen])
+	off += uuidLen
+
+	if off >= len(data) {
+		return Handshake{}, 0, 0, fmt.Errorf("missing addr family")
+	}
+	family := data[off]
+	off++
+	if off+2 > len(data) {
+		return Handshake{}, 0, 0, fmt.Errorf("missing port")
+	}
+	port := binary.BigEndian.Uint16(data[off : off+2])
+	off += 2
+	if port == 0 {
+		return Handshake{}, 0, 0, fmt.Errorf("target port is zero")
+	}
+
+	var ip string
+	switch family {
+	case AddrIPv4:
+		if off+4 > len(data) {
+			return Handshake{}, 0, 0, fmt.Errorf("ipv4 addr too short")
+		}
+		ip = net.IP(data[off : off+4]).String()
+		off += 4
+	case AddrIPv6:
+		if off+16 > len(data) {
+			return Handshake{}, 0, 0, fmt.Errorf("ipv6 addr too short")
+		}
+		ip = net.IP(data[off : off+16]).String()
+		off += 16
+	default:
+		return Handshake{}, 0, 0, fmt.Errorf("unknown addr family: %d", family)
+	}
+
+	return Handshake{
+		UUID:       uuid,
+		AddrFamily: family,
+		Port:       port,
+		IP:         ip,
+		Target:     net.JoinHostPort(ip, fmt.Sprintf("%d", port)),
+	}, version, off, nil
 }
 
 // parseHandshakeExtended 统一入口，根据 Version 字段自动判断 v1/v2
@@ -104,79 +200,21 @@ func writeRespFrame(w io.Writer, status byte, payload []byte) error {
 //	Magic(2) + 0x02(1) + UUIDLen(1) + UUID + AddrFamily(1) + Port(2) + IP(4/16)
 //	+ AuthMode(1) + NonceLen(2 BE) + Nonce(32) + TokenLen(2 BE) + Token(32)
 func parseHandshakeExtended(data []byte) (*HandshakeV2, error) {
-	if len(data) < 7 {
-		return nil, fmt.Errorf("handshake too short: %d bytes", len(data))
+	common, version, off, err := parseHandshakeCommon(data, Version, VersionV2)
+	if err != nil {
+		return nil, err
 	}
-
-	// Magic
-	if data[0] != Magic0 || data[1] != Magic1 {
-		return nil, fmt.Errorf("bad magic: 0x%02x 0x%02x", data[0], data[1])
-	}
-
-	version := data[2]
-	if version != Version && version != VersionV2 {
-		return nil, fmt.Errorf("unsupported version: %d", version)
-	}
-
-	// 解析公共字段（v1 和 v2 前半部分相同）
-	off := 3
-
-	// UUID
-	uuidLen := int(data[off])
-	off++
-	if off+uuidLen > len(data) {
-		return nil, fmt.Errorf("uuid overflows packet")
-	}
-	uuid := string(data[off : off+uuidLen])
-	off += uuidLen
-
-	// 地址族
-	if off >= len(data) {
-		return nil, fmt.Errorf("missing addr family")
-	}
-	family := data[off]
-	off++
-
-	// 端口
-	if off+2 > len(data) {
-		return nil, fmt.Errorf("missing port")
-	}
-	port := binary.BigEndian.Uint16(data[off : off+2])
-	off += 2
-
-	// IP
-	var ip string
-	switch family {
-	case AddrIPv4:
-		if off+4 > len(data) {
-			return nil, fmt.Errorf("ipv4 addr too short")
-		}
-		ip = net.IP(data[off : off+4]).String()
-		off += 4
-	case AddrIPv6:
-		if off+16 > len(data) {
-			return nil, fmt.Errorf("ipv6 addr too short")
-		}
-		ip = net.IP(data[off : off+16]).String()
-		off += 16
-	default:
-		return nil, fmt.Errorf("unknown addr family: %d", family)
-	}
-
 	hs := &HandshakeV2{
-		Handshake: Handshake{
-			UUID:       uuid,
-			AddrFamily: family,
-			Port:       port,
-			IP:         ip,
-			Target:     net.JoinHostPort(ip, fmt.Sprintf("%d", port)),
-		},
-		Version:  version,
-		AuthMode: AuthModeMTLS, // 默认 mTLS
+		Handshake: common,
+		Version:   version,
+		AuthMode:  AuthModeMTLS, // 默认 mTLS
 	}
 
 	// v1 握手包到此结束
 	if version == Version {
+		if off != len(data) {
+			return nil, fmt.Errorf("v1: trailing bytes: %d", len(data)-off)
+		}
 		return hs, nil
 	}
 
@@ -188,6 +226,9 @@ func parseHandshakeExtended(data []byte) (*HandshakeV2, error) {
 	}
 	hs.AuthMode = data[off]
 	off++
+	if hs.AuthMode != AuthModeMTLS && hs.AuthMode != AuthModeDynKey {
+		return nil, fmt.Errorf("v2: unsupported auth mode: %d", hs.AuthMode)
+	}
 
 	// NonceLen + Nonce
 	if off+2 > len(data) {
@@ -220,6 +261,9 @@ func parseHandshakeExtended(data []byte) (*HandshakeV2, error) {
 	hs.Token = make([]byte, tokenLen)
 	copy(hs.Token, data[off:off+tokenLen])
 	off += tokenLen
+	if off != len(data) {
+		return nil, fmt.Errorf("v2: trailing bytes: %d", len(data)-off)
+	}
 
 	return hs, nil
 }

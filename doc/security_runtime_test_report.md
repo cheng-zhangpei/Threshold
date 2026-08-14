@@ -94,33 +94,4 @@ go test -v -count=1 -timeout=120s ./server/security/...
 | A14 | Non-whitelisted cross-app | ✅ BLOCKED | 白名单拒绝 |
 | A16 | Concurrent cross-app isolation | ✅ PASS | 请求独立，互不影响 |
 
----
-
-## 四、复现方式
-
-```bash
-cd /mnt/a/personal_project/Threshold
-
-# 1. 单元测试
-go test -v -count=1 -timeout=120s ./server/security/...
-
-# 2. 端到端 + 攻击测试（需要 server + mock 后端）
-python3 scripts/e2e_full.py
-```
-
----
-
-## 五、已修复的安全问题
-
-| # | 问题 | 严重度 | 修复 |
-|---|------|--------|------|
-| 1 | Path Traversal (A3a) | P0 | path.Clean + RawURI 清理 |
-| 2 | Host Header Override (A10) | P1 | 双向路由: source=Target, dest=Host+Path |
-| 3 | Cross-app routing | P0 | adapter 重构: sourceApp vs destApp + 白名单 |
-| 4 | ScrubResponse 丢弃 | P0 | encodeHTTPResponse 重建完整响应 |
-| 5 | query string 丢失 | P0 | cleanPath + RawQuery |
-| 6 | Runtime 未接入 Listener | P0 | Deps.Runtime + secureRoute |
-| 7 | CloseWrite 后复用 | P2 | CloseWrite 后直接关闭 |
-| 8 | Body 无限制 | P2 | parseHTTP 加 1MB 限制 |
-| 9 | fan-out 依赖错误 | P2 | 两阶段: 先路由再并行 |
-| 10 | 无统一热加载 | P3 | defaultRuntime.Reload() |
+## 

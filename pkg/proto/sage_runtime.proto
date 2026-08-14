@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package sage.runtime.v1;
+option go_package = "Threshold/pkg/proto/pb";
+
+// The caller names a declared action identity only. reads/writes/gen remain in
+// the confirmed SAGE Domain manifest and are never accepted as request fields.
+service SageRuntime {
+  rpc LoadDomain(LoadDomainRequest) returns (DomainStatus);
+  rpc GetDomainStatus(GetDomainStatusRequest) returns (DomainStatus);
+  rpc Decide(DecideRequest) returns (DecisionReply);
+  rpc Commit(CommitRequest) returns (CommitReply);
+  rpc Abort(AbortRequest) returns (AbortReply);
+}
+
+message LoadDomainRequest { string manifest_yaml = 1; uint64 verify_max_states = 2; }
+message GetDomainStatusRequest { string domain_id = 1; }
+message DomainStatus {
+  string domain_id = 1;
+  string domain_version = 2;
+  string verification_status = 3;
+  string verification_detail = 4;
+  uint64 action_count = 5;
+  uint64 location_count = 6;
+  uint64 label_count = 7;
+  string conservative_state_upper_bound = 8;
+  uint64 guard_count = 9;
+  uint64 state_version = 10;
+}
+message DecideRequest {
+  string domain_id = 1;
+  string expected_domain_version = 2;
+  string agent = 3;
+  string tool = 4;
+  map<string, string> params = 5;
+  // Preferred typed parameter representation. params is retained only for
+  // source compatibility with early clients.
+  string params_json = 6;
+}
+message DecisionReply {
+  string domain_id = 1;
+  string domain_version = 2;
+  uint64 state_version = 3;
+  string decision_id = 4;
+  bool allowed = 5;
+  string reason = 6;
+  repeated string event_taint = 7;
+  string matched_action = 8;
+}
+message CommitRequest { string domain_id = 1; string decision_id = 2; }
+message CommitReply { uint64 state_version = 1; }
+message AbortRequest { string domain_id = 1; string decision_id = 2; }
+message AbortReply {}

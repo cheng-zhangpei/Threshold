@@ -1,8 +1,14 @@
 log
 data
 libthreshold/certs
-libthreshold/cmake-build-debug
+cmake-build-debug
 libthreshold/.idea
 libthreshold/build
 .idea
-libthreshold/build/CMakeFiles/
+.cache/
+bin/
+deliver/
+*.exe
+*.so
+*.log
+*.orig

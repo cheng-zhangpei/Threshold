@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"time"
@@ -23,7 +24,25 @@ type ServerConfig struct {
 	TLS             TLSConfig             `yaml:"tls"`
 	DirectConnect   DirectConnectConfig   `yaml:"direct_connect"`
 	SecurityRuntime SecurityRuntimeConfig `yaml:"security_runtime"`
+	Distributed     DistributedConfig     `yaml:"distributed"`
 	WALDir          string                `yaml:"wal_dir"`
+}
+
+// DistributedConfig 描述分布式兼容层的进程级配置。Enabled 当前只控制
+// Node 身份约束，尚不代表 Raft、远程路由或多 Region 已经启用。
+type DistributedConfig struct {
+	Enabled  bool           `yaml:"enabled"`
+	NodeID   string         `yaml:"node_id"`
+	DataDir  string         `yaml:"data_dir"`
+	Sharding ShardingConfig `yaml:"sharding"`
+}
+
+// ShardingConfig 固化分片协议参数。兼容阶段只接受 legacy 单 Region，
+// 但仍提前固定哈希算法和 Slot 数，避免未来迁移时重新分布全部 UUID。
+type ShardingConfig struct {
+	Mode      string `yaml:"mode"`
+	Hash      string `yaml:"hash"`
+	SlotCount uint32 `yaml:"slot_count"`
 }
 
 type DirectConnectConfig struct {
@@ -150,6 +169,8 @@ type ProxyConfig struct {
 	DeviceUUID string `yaml:"device_uuid"`
 }
 
+// LoadServerConfig 在默认值上覆盖 YAML，并在返回前拒绝尚未实现或会改变
+// 分片结果的配置，确保非法分布式配置不会进入主程序装配阶段。
 func LoadServerConfig(path string) (*ServerConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -159,7 +180,28 @@ func LoadServerConfig(path string) (*ServerConfig, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
+	if err := ValidateDistributedConfig(cfg.Distributed); err != nil {
+		return nil, fmt.Errorf("distributed config: %w", err)
+	}
 	return cfg, nil
+}
+
+// ValidateDistributedConfig 校验当前单 Region 兼容层真正支持的配置范围。
+// 当 static/meta、其他哈希或可变 SlotCount 尚未实现时一律 fail-closed。
+func ValidateDistributedConfig(cfg DistributedConfig) error {
+	if cfg.Enabled && cfg.NodeID == "" {
+		return fmt.Errorf("node_id is required when distributed mode is enabled")
+	}
+	if cfg.Sharding.Mode != "legacy" {
+		return fmt.Errorf("sharding mode %q is not supported by the single-region compatibility layer", cfg.Sharding.Mode)
+	}
+	if cfg.Sharding.Hash != "fnv1a64" {
+		return fmt.Errorf("sharding hash %q is unsupported", cfg.Sharding.Hash)
+	}
+	if cfg.Sharding.SlotCount != 16384 {
+		return fmt.Errorf("slot_count must be 16384, got %d", cfg.Sharding.SlotCount)
+	}
+	return nil
 }
 
 func LoadClientConfig(path string) (*ClientConfig, error) {
@@ -252,6 +294,15 @@ func DefaultServerConfig() *ServerConfig {
 		},
 		SecurityRuntime: SecurityRuntimeConfig{
 			Enabled: false,
+		},
+		Distributed: DistributedConfig{
+			Enabled: false,
+			DataDir: "./data/distributed",
+			Sharding: ShardingConfig{
+				Mode:      "legacy",
+				Hash:      "fnv1a64",
+				SlotCount: 16384,
+			},
 		},
 		WALDir: "./data/wal",
 	}

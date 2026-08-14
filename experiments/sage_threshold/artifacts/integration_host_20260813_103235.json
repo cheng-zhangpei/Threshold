@@ -1,0 +1,24 @@
+﻿{
+    "schema_version":  "sage-threshold-host-metadata-v1",
+    "collected_at":  "2026-08-13T10:32:37.0227356+08:00",
+    "hostname":  "LAPTOP-HAF62V95",
+    "os":  {
+               "caption":  "Microsoft Windows 11 家庭版 中文版",
+               "version":  "10.0.26200",
+               "architecture":  "64-bit"
+           },
+    "cpu":  {
+                "name":  "AMD Ryzen 5 5600H with Radeon Graphics         ",
+                "physical_cores":  6,
+                "logical_processors":  12,
+                "max_clock_mhz":  3301
+            },
+    "memory":  {
+                   "total_gib":  15.86,
+                   "free_gib_at_collection":  6.61
+               },
+    "runtime":  {
+                    "go":  "go version go1.25.10 windows/amd64",
+                    "python":  "Python 3.11.3"
+                }
+}

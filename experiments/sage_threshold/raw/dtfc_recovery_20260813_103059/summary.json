@@ -1,0 +1,26 @@
+﻿{
+    "schema_version":  "sage-dtfc-cross-process-recovery-v1",
+    "generated_at":  "2026-08-13T10:31:08.0542186+08:00",
+    "sidecar_restarted":  true,
+    "state_dir":  "experiments\\sage_threshold\\raw\\dtfc_recovery_20260813_103059\\state",
+    "prepare":  {
+                    "backend_request_delta":  1,
+                    "expected":  "ALLOW",
+                    "generated_at":  "2026-08-13T10:31:04.5395883+08:00",
+                    "observed":  "ALLOW",
+                    "passed":  true,
+                    "phase":  "prepare",
+                    "reason":  "",
+                    "schema_version":  "sage-dtfc-recovery-phase-v1"
+                },
+    "verify":  {
+                   "backend_request_delta":  0,
+                   "expected":  "DENY",
+                   "generated_at":  "2026-08-13T10:31:07.9825311+08:00",
+                   "observed":  "DENY",
+                   "passed":  true,
+                   "phase":  "verify",
+                   "reason":  "SAGE deny: event taint collides with verified forbidden-flow guard",
+                   "schema_version":  "sage-dtfc-recovery-phase-v1"
+               }
+}

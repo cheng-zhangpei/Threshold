@@ -1,0 +1,75 @@
+Mode:         tls
+Address:      127.0.0.1:9999
+Target:       127.0.0.1:8080
+Device UUID:  test-device-uuid
+Concurrency:  1
+Duration:     30s
+Request type: get
+
+Warming up... done
+
+╔══════════════════════════════════════╗
+║          Benchmark Results           ║
+╠══════════════════════════════════════╣
+║  Requests:       31111               ║
+║  Errors:         0                   ║
+║  Duration:       30.001s             ║
+║  QPS:            1036.98             ║
+╠══════════════════════════════════════╣
+║  Latency Min:    762µs               ║
+║  Latency Mean:   962µs               ║
+║  Latency P50:    945µs               ║
+║  Latency P95:    1.117ms             ║
+║  Latency P99:    1.237ms             ║
+║  Latency Max:    4.311ms             ║
+╚══════════════════════════════════════╝
+Mode:         tls
+Address:      127.0.0.1:9999
+Target:       127.0.0.1:8080
+Device UUID:  test-device-uuid
+Concurrency:  1
+Duration:     30s
+Request type: get
+
+Warming up... done
+
+╔══════════════════════════════════════╗
+║          Benchmark Results           ║
+╠══════════════════════════════════════╣
+║  Requests:       30256               ║
+║  Errors:         0                   ║
+║  Duration:       30.002s             ║
+║  QPS:            1008.47             ║
+╠══════════════════════════════════════╣
+║  Latency Min:    787µs               ║
+║  Latency Mean:   989µs               ║
+║  Latency P50:    972µs               ║
+║  Latency P95:    1.134ms             ║
+║  Latency P99:    1.248ms             ║
+║  Latency Max:    23.667ms            ║
+╚══════════════════════════════════════╝
+Mode:         tls
+Address:      127.0.0.1:9999
+Target:       127.0.0.1:8080
+Device UUID:  test-device-uuid
+Concurrency:  1
+Duration:     30s
+Request type: get
+
+Warming up... done
+
+╔══════════════════════════════════════╗
+║          Benchmark Results           ║
+╠══════════════════════════════════════╣
+║  Requests:       31046               ║
+║  Errors:         0                   ║
+║  Duration:       30.002s             ║
+║  QPS:            1034.81             ║
+╠══════════════════════════════════════╣
+║  Latency Min:    778µs               ║
+║  Latency Mean:   964µs               ║
+║  Latency P50:    949µs               ║
+║  Latency P95:    1.111ms             ║
+║  Latency P99:    1.225ms             ║
+║  Latency Max:    2.132ms             ║
+╚══════════════════════════════════════╝

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"Threshold/pkg/config"
 	"Threshold/pkg/waiter"
 	"Threshold/server/admin"
 	"Threshold/server/router/router_v1"
@@ -10,8 +11,11 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -43,6 +47,7 @@ type testEnv struct {
 	store   storage.Store
 	output  *output.OutputBuffer
 	alert   *alert.AlertQueue
+	target  string
 }
 
 func setupTestEnv(t *testing.T) *testEnv {
@@ -55,10 +60,15 @@ func setupTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wal := storage.NewWAL(store)
-	wal.Recover()
+	wal, err := storage.NewWAL(filepath.Join(tmpDir, "wal"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	fpTree, err := fingerprint.NewTree(store, wal)
+	fpTree, err := fingerprint.NewTree(store, wal, config.FingerprintConfig{
+		DBPath:    filepath.Join(tmpDir, "fingerprints.db"),
+		MatchMode: "standard",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,9 +81,16 @@ func setupTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("device-tool fingerprint: %v", err)
 	}
 
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(backend.Close)
+
 	ps := portrait.NewStore(store)
 	engine := decision.NewEngine(ps)
-	outputBuf := output.NewOutputBuffer()
+	waiterInstance := waiter.NewWaiter(30 * time.Second)
+	outputBuf := output.NewOutputBufferWithConfig(10000, 4, 1024, true, waiterInstance)
 	alertQueue := alert.NewAlertQueue()
 
 	dm := dispatch.NewDispatchManager(dispatch.DispatcherConfig{
@@ -88,8 +105,6 @@ func setupTestEnv(t *testing.T) *testEnv {
 			return engine.Evaluate(ctx, history, riskLevel)
 		},
 	}, outputBuf, alertQueue)
-	waiterInstance := waiter.NewWaiter(30 * time.Second)
-
 	riskTable := router_v1.NewOperationRiskTable()
 	r := router_v1.NewRouter(riskTable, outputBuf, dm, 2, 256)
 	var r2 *router_v2.Router = nil
@@ -103,7 +118,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		log.Fatalf("init token store: %v", err)
 	}
-	handler := servergrpc.NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, adminStore, tokenStore)
+	handler := servergrpc.NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, adminStore, tokenStore, nil, "", nil)
 	pb.RegisterSecurityProxyServer(grpcSrv, handler)
 
 	lis, err := net.Listen("tcp", ":0")
@@ -115,6 +130,8 @@ func setupTestEnv(t *testing.T) *testEnv {
 		grpcSrv.GracefulStop()
 		r.Shutdown()
 		dm.Shutdown()
+		outputBuf.Stop()
+		wal.Close()
 		store.Close()
 	})
 
@@ -128,26 +145,32 @@ func setupTestEnv(t *testing.T) *testEnv {
 	t.Cleanup(func() { conn.Close() })
 
 	client := pb.NewSecurityProxyClient(conn)
-	return &testEnv{client: client, grpcSrv: grpcSrv, conn: conn, store: store, output: outputBuf, alert: alertQueue}
+	return &testEnv{
+		client: client, grpcSrv: grpcSrv, conn: conn, store: store,
+		output: outputBuf, alert: alertQueue,
+		target: strings.TrimPrefix(backend.URL, "http://"),
+	}
 }
 
-func testFingerprintHeaders() []byte {
-	return []byte("GET /api/cloud/public/images HTTP/1.1\r\nHost: localhost\r\nX-Proxy-UUID: scripts-device-uuid-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1\r\n\r\n")
+func testFingerprintHeaders(target string) []byte {
+	return []byte(fmt.Sprintf("GET /api/cloud/public/images HTTP/1.1\r\nHost: %s\r\nX-Proxy-UUID: scripts-device-uuid-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1\r\n\r\n", target))
 }
 
-func testConnInit() *pb.ConnectionInit {
+func testConnInit(target string) *pb.ConnectionInit {
 	return &pb.ConnectionInit{
 		UserId:     "scripts-user",
 		DeviceUuid: "scripts-device-uuid-001",
 		Ip:         "10.0.0.1",
 		OsType:     "linux",
+		Protocol:   "http",
+		TargetAddr: target,
 		Timestamp:  time.Now().UnixMilli(),
 	}
 }
 
 func TestIntegration_EstablishConnection(t *testing.T) {
 	e := setupTestEnv(t)
-	resp, err := e.client.EstablishConnection(context.Background(), testConnInit())
+	resp, err := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 	if err != nil {
 		t.Fatalf("error: %v", err)
 	}
@@ -170,12 +193,12 @@ func TestIntegration_EstablishConnection_Rejected(t *testing.T) {
 
 func TestIntegration_ProxyStream_GET_L0(t *testing.T) {
 	e := setupTestEnv(t)
-	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit())
+	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 
 	stream, _ := e.client.ProxyStream(context.Background())
 	stream.Send(&pb.ProxyRequest{
 		ConnectionId: connResp.ConnectionId, DeviceUuid: "scripts-device-uuid-001",
-		UserId: "scripts-user", RawHttpRequest: testFingerprintHeaders(), Timestamp: time.Now().UnixMilli(),
+		UserId: "scripts-user", RawHttpRequest: testFingerprintHeaders(e.target), Timestamp: time.Now().UnixMilli(),
 	})
 
 	resp, err := stream.Recv()
@@ -190,10 +213,10 @@ func TestIntegration_ProxyStream_GET_L0(t *testing.T) {
 
 func TestIntegration_ProxyStream_DELETE_L2(t *testing.T) {
 	e := setupTestEnv(t)
-	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit())
+	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 
 	stream, _ := e.client.ProxyStream(context.Background())
-	rawHTTP := []byte("DELETE /api/cloud/public/images HTTP/1.1\r\nHost: localhost\r\nX-Proxy-UUID: scripts-device-uuid-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1\r\n\r\n")
+	rawHTTP := []byte(fmt.Sprintf("DELETE /api/cloud/public/images HTTP/1.1\r\nHost: %s\r\nX-Proxy-UUID: scripts-device-uuid-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1\r\n\r\n", e.target))
 	stream.Send(&pb.ProxyRequest{
 		ConnectionId: connResp.ConnectionId, DeviceUuid: "scripts-device-uuid-001",
 		UserId: "scripts-user", RawHttpRequest: rawHTTP, Timestamp: time.Now().UnixMilli(),
@@ -205,10 +228,10 @@ func TestIntegration_ProxyStream_DELETE_L2(t *testing.T) {
 
 func TestIntegration_ProxyStream_FingerprintMismatch(t *testing.T) {
 	e := setupTestEnv(t)
-	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit())
+	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 
 	stream, _ := e.client.ProxyStream(context.Background())
-	rawHTTP := []byte("GET /api/cloud/public/images HTTP/1.1\r\nHost: localhost\r\nX-Proxy-UUID: wrong-device-uuid\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1\r\n\r\n")
+	rawHTTP := []byte(fmt.Sprintf("GET /api/cloud/public/images HTTP/1.1\r\nHost: %s\r\nX-Proxy-UUID: wrong-device-uuid\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1\r\n\r\n", e.target))
 	stream.Send(&pb.ProxyRequest{
 		ConnectionId: connResp.ConnectionId, DeviceUuid: "scripts-device-uuid-001",
 		UserId: "scripts-user", RawHttpRequest: rawHTTP, Timestamp: time.Now().UnixMilli(),
@@ -223,14 +246,14 @@ func TestIntegration_ProxyStream_FingerprintMismatch(t *testing.T) {
 
 func TestIntegration_PullApproved(t *testing.T) {
 	e := setupTestEnv(t)
-	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit())
+	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 
 	// 发送 GET 请求 -> L0 -> OutputBuffer
 	stream, _ := e.client.ProxyStream(context.Background())
 	for i := 0; i < 3; i++ {
 		stream.Send(&pb.ProxyRequest{
 			ConnectionId: connResp.ConnectionId, DeviceUuid: "scripts-device-uuid-001",
-			UserId: "scripts-user", RawHttpRequest: testFingerprintHeaders(), Timestamp: time.Now().UnixMilli(),
+			UserId: "scripts-user", RawHttpRequest: testFingerprintHeaders(e.target), Timestamp: time.Now().UnixMilli(),
 		})
 		stream.Recv()
 	}
@@ -263,7 +286,7 @@ func TestIntegration_PullApproved(t *testing.T) {
 
 func TestIntegration_CloseConnection(t *testing.T) {
 	e := setupTestEnv(t)
-	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit())
+	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 
 	closeResp, err := e.client.CloseConnection(context.Background(), &pb.ConnectionClose{
 		ConnectionId: connResp.ConnectionId, Timestamp: time.Now().UnixMilli(),
@@ -279,7 +302,7 @@ func TestIntegration_CloseConnection(t *testing.T) {
 
 func TestIntegration_ConcurrentProxyStream(t *testing.T) {
 	e := setupTestEnv(t)
-	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit())
+	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 
 	var wg sync.WaitGroup
 	n := 20
@@ -294,7 +317,7 @@ func TestIntegration_ConcurrentProxyStream(t *testing.T) {
 			}
 			stream.Send(&pb.ProxyRequest{
 				ConnectionId: connResp.ConnectionId, DeviceUuid: "scripts-device-uuid-001",
-				UserId: "scripts-user", RawHttpRequest: testFingerprintHeaders(), Timestamp: time.Now().UnixMilli(),
+				UserId: "scripts-user", RawHttpRequest: testFingerprintHeaders(e.target), Timestamp: time.Now().UnixMilli(),
 			})
 			resp, _ := stream.Recv()
 			if resp.Status != pb.Status_OK {

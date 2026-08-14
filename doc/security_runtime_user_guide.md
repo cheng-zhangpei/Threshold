@@ -672,3 +672,38 @@ Keystone 的管理员 Token 是最高权限凭证，可以执行任何管理操�
 | strip_headers | field_filter | 各服务的 Internal/Debug/Header | 敏感 Header 过滤 |
 | strip_cookies | field_filter | 各服务的 session/csrf Cookie | 敏感 Cookie 过滤 |
 | cookie_domain | field_filter | 各服务的 .example.com | Cookie 域隔离 |
+
+
+---
+
+## 八、Security Runtime 三种接入模式（更新）
+
+Security Runtime 现已接入所有客户端连接模式，提供统一的安全防护：
+
+| 模式 | 客户端 | 路径 | Runtime 接入 |
+|------|--------|------|-------------|
+| Mode 3 (TCP) | libthreshold.so | tcp_listener → handle → secureRoute → Runtime.Process | ✅ |
+| gRPC (IDV Client) | proxy_grpc.go | handler → ProxyStream → Runtime.Process | ✅ |
+| SOCKS5 | socks5/gateway.go | gateway → gRPC → handler → Runtime.Process | ✅ |
+
+### Runtime 统一防护能力
+
+所有三种模式共享以下安全能力：
+
+- **路由隔离**：域名/URI 路由切分，不同应用的后端完全分离
+- **身份注入**：网关注入 X-App-ID，后端可校验请求归属
+- **跨应用白名单**：精细化跨应用调用权限，带时效控制
+- **字段过滤**：敏感 Header/Cookie 不跨应用泄漏
+- **Cookie 域隔离**：不同应用独立 Cookie 域
+
+### 配置热加载
+
+Security Runtime 支持热加载，无需重启服务：
+
+```bash
+# 全量重载
+adminctl reload -server 127.0.0.1:50051
+
+# 选择性重载
+adminctl reload -server 127.0.0.1:50051 -modules security_runtime
+```

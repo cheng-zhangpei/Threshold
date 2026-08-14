@@ -4,6 +4,8 @@
 
 [toc]
 
+> **Mode3 Stream V1 边界（2026-08-09）**：本文现有 `Runtime.Process(RawPayload)`、HTTP Adapter、Generic Adapter 和按帧收集协议消息的设计属于 Legacy RoundTrip 数据面。Mode3 Stream V1 中，帧只是任意字节块，不能直接封装成一条 HTTP/Redis 请求。新数据面先在目标 Dial 前生成不可变、fail-closed 的连接级 `RoutePlan`；Generic TCP 只做连接级策略，HTTP/Redis/MySQL 必须分别使用真正的流式协议解析器。权威传输语义和迁移方案见 [Threshold Mode3：单机流式隧道设计基线](./Threshold%20Mode3.md)。在流式 Adapter 完成前，本文后续涉及“每帧即请求”的内容不得用于 Stream V1 实现。
+
 ## 一、需求分析
 
 ### 1.1 背景
@@ -256,7 +258,7 @@ App A 的连接池和 App B 的连接池完全独立，不存在交叉。
 func (in *Injector) Inject(headers map[string]string, appID string) map[string]string {
     result := make(map[string]string, len(headers)+1)
     for k, v := range headers {
-        if k == in.cfg.Header { continue }  // 永远丢弃客户端的同名 Header
+        if strings.EqualFold(k, in.cfg.Header) { continue }  // 大小写不敏感丢弃伪造 Header
         result[k] = v
     }
     if appID != "" {
@@ -481,19 +483,22 @@ if len(body) > maxBodySize {
 
 #### 3.7.5 统一热加载
 
-`defaultRuntime.Reload(cfg)` 依次调用各子模块的 Reload:
+Runtime 不再依次原地修改各子模块。`defaultRuntime.Reload(cfg)` 先把部分更新合并到当前配置的深拷贝中，再完整构建并校验 Router、PoolManager、Whitelist、Scrubber、Injector、TokenManager 和 Adapter。只有全部成功才在同一写锁内发布新代际；任何一步失败都关闭临时资源并保留完整旧代际。
+
+请求在读锁内使用一个完整代际，因此不会观察到“新 Router + 旧 Authz”之类的混合状态。切换完成后旧连接池统一关闭；Runtime 关闭后 Process、PlanStream 和 Reload 全部 fail-closed。
+
+#### 3.7.6 Stream V1 连接级 RoutePlan
+
+Stream V1 的 Chunk 不是应用请求，不能逐帧调用 Legacy Adapter。Listener 在目标 Dial 前调用：
 
 ```go
-func (r *defaultRuntime) Reload(cfg RuntimeConfig) error {
-    if cfg.Upstream != nil { r.upstreamRouter.Reload(cfg.Upstream) }
-    if cfg.Authz != nil    { r.crossAppAuthz.Reload(cfg.Authz) }
-    if cfg.Filter != nil   { r.fieldScrubber.Reload(cfg.Filter) }
-    if cfg.Identity != nil { r.identityInjector.Reload(cfg.Identity) }
-    return nil
-}
+PlanStream(StreamRequest{ConnID, DeviceUUID, Target})
+    -> StreamPlan{Target, AppID}
 ```
 
-各子模块内部已实现原子性（`sync.RWMutex` 保护），Reload 失败时保留旧配置。
+当前实现按已验证的 upstream backend/subnet 解析 Target；未知目标拒绝，从而避免认证设备把 Mode3 当成开放代理。`StreamPlan` 的值在会话建立时复制并固定，后续 Runtime Reload 不改变存量连接。
+
+当前 Stream V1 只承诺连接级目标隔离，不宣称已经提供 HTTP Header/Cookie 或 Redis 命令级检查。原有 HTTP 身份注入、白名单和字段过滤保留在显式 Legacy 模式；Stream L7 能力必须建立在真正的增量协议解析器上。
 
 ---
 

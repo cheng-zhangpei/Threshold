@@ -252,7 +252,52 @@ func TestAuthModeStr(t *testing.T) {
 	if authModeStr(AuthModeDynKey) != "dynkey" {
 		t.Fatal("expected dynkey")
 	}
-	if authModeStr(0xFF) != "mtls" {
-		t.Fatal("expected mtls for unknown")
+	if authModeStr(0xFF) != "unknown" {
+		t.Fatal("expected unknown for unsupported auth mode")
 	}
+}
+
+func TestParseHandshakeExtended_StrictLegacyValidation(t *testing.T) {
+	t.Run("v1 empty UUID", func(t *testing.T) {
+		pkt := []byte{Magic0, Magic1, Version, 0, AddrIPv4, 0, 80, 127, 0, 0, 1}
+		if _, err := parseHandshakeExtended(pkt); err == nil {
+			t.Fatal("expected empty UUID error")
+		}
+	})
+
+	t.Run("v1 zero port", func(t *testing.T) {
+		pkt := buildHandshake("device", AddrIPv4, 0, net.IPv4(127, 0, 0, 1))
+		if _, err := parseHandshakeExtended(pkt); err == nil {
+			t.Fatal("expected zero port error")
+		}
+	})
+
+	t.Run("v1 trailing bytes", func(t *testing.T) {
+		pkt := buildHandshake("device", AddrIPv4, 80, net.IPv4(127, 0, 0, 1))
+		pkt = append(pkt, 0xaa)
+		if _, err := parseHandshakeExtended(pkt); err == nil {
+			t.Fatal("expected trailing bytes error")
+		}
+	})
+
+	t.Run("v2 unknown auth mode", func(t *testing.T) {
+		pkt := buildHandshakeV2(
+			"device", AddrIPv4, 80, net.IPv4(127, 0, 0, 1),
+			0xff, make([]byte, DynKeyNonceLen), make([]byte, DynKeyTokenLen),
+		)
+		if _, err := parseHandshakeExtended(pkt); err == nil {
+			t.Fatal("expected unknown auth mode error")
+		}
+	})
+
+	t.Run("v2 trailing bytes", func(t *testing.T) {
+		pkt := buildHandshakeV2(
+			"device", AddrIPv4, 80, net.IPv4(127, 0, 0, 1),
+			AuthModeDynKey, make([]byte, DynKeyNonceLen), make([]byte, DynKeyTokenLen),
+		)
+		pkt = append(pkt, 0xaa)
+		if _, err := parseHandshakeExtended(pkt); err == nil {
+			t.Fatal("expected trailing bytes error")
+		}
+	})
 }
