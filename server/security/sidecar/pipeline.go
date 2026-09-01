@@ -1,9 +1,17 @@
 // Package sidecar defines the trusted extension boundary of Security Runtime.
 //
-// A sidecar is registered from static server configuration. This first version
-// deliberately does not execute plugins from the data path: it establishes the
-// immutable ordering, type, endpoint and failure policy that later adapters
-// (including SAGE) will consume.
+// A sidecar is registered from static server configuration. The pipeline owns
+// deployment-facing facts such as endpoint, transport, timeout and failure
+// policy. Runtime plugins bind to a named sidecar rather than independently
+// inventing those connection settings.
+//
+// The current pipeline is intentionally a single, ordered registry. It does
+// not yet provide a DAG scheduler, fan-out/fan-in semantics, or continuous
+// health probing. RuntimePlugin activation supplies the current startup health
+// gate through GetInfo, Configure and GetStatus.
+
+// 简单的说现在的sidecar本质上就是一个sidecar的定义集合罢了
+
 package sidecar
 
 import (
@@ -20,13 +28,25 @@ const (
 )
 
 type Spec struct {
-	Name       string `yaml:"name"`
-	Type       string `yaml:"type"`
-	Endpoint   string `yaml:"endpoint"`
-	Stage      Stage  `yaml:"stage"`
-	Enabled    bool   `yaml:"enabled"`
-	FailClosed bool   `yaml:"fail_closed"`
-	TimeoutMS  int    `yaml:"timeout_ms"`
+	Name       string    `yaml:"name"`
+	Type       string    `yaml:"type"`
+	Endpoint   string    `yaml:"endpoint"`
+	Transport  string    `yaml:"transport"`
+	TLS        TLSConfig `yaml:"tls"`
+	Stage      Stage     `yaml:"stage"`
+	Enabled    bool      `yaml:"enabled"`
+	FailClosed bool      `yaml:"fail_closed"`
+	TimeoutMS  int       `yaml:"timeout_ms"`
+}
+
+// TLSConfig contains sidecar client-transport paths. It deliberately lives in
+// the sidecar package so a RuntimePlugin can inherit transport ownership from
+// its deployment binding without introducing a package cycle.
+type TLSConfig struct {
+	CAFile     string `yaml:"ca_file"`
+	CertFile   string `yaml:"cert_file"`
+	KeyFile    string `yaml:"key_file"`
+	ServerName string `yaml:"server_name"`
 }
 
 type Config struct {
@@ -41,6 +61,7 @@ type Status struct {
 	Name       string
 	Type       string
 	Endpoint   string
+	Transport  string
 	Stage      Stage
 	Enabled    bool
 	FailClosed bool
@@ -51,6 +72,7 @@ type Pipeline struct {
 	enabled    bool
 	failClosed bool
 	sidecars   []Status
+	specs      map[string]Spec
 }
 
 func ValidateConfig(cfg *Config) error {
@@ -77,6 +99,17 @@ func ValidateConfig(cfg *Config) error {
 		if spec.Enabled && strings.TrimSpace(spec.Endpoint) == "" && spec.Type != "builtin" {
 			return fmt.Errorf("sidecar %q: endpoint is required for type %q", spec.Name, spec.Type)
 		}
+		if spec.Enabled && spec.Type == "runtime_plugin" {
+			if spec.Transport != "insecure" && spec.Transport != "tls" {
+				return fmt.Errorf("runtime-plugin sidecar %q: transport must be insecure or tls", spec.Name)
+			}
+			if spec.Transport == "tls" && strings.TrimSpace(spec.TLS.CAFile) == "" {
+				return fmt.Errorf("runtime-plugin sidecar %q: tls.ca_file is required", spec.Name)
+			}
+			if (spec.TLS.CertFile == "") != (spec.TLS.KeyFile == "") {
+				return fmt.Errorf("runtime-plugin sidecar %q: tls.cert_file and tls.key_file must be configured together", spec.Name)
+			}
+		}
 		if spec.TimeoutMS < 0 {
 			return fmt.Errorf("sidecar %q: timeout_ms must not be negative", spec.Name)
 		}
@@ -91,11 +124,12 @@ func NewPipeline(cfg *Config) (*Pipeline, error) {
 	if cfg == nil {
 		return &Pipeline{}, nil
 	}
-	pipeline := &Pipeline{enabled: cfg.Enabled, failClosed: cfg.FailClosed}
+	pipeline := &Pipeline{enabled: cfg.Enabled, failClosed: cfg.FailClosed, specs: make(map[string]Spec)}
 	for _, spec := range cfg.Sidecars {
+		pipeline.specs[spec.Name] = spec
 		pipeline.sidecars = append(pipeline.sidecars, Status{
 			Name: spec.Name, Type: spec.Type, Endpoint: spec.Endpoint, Stage: spec.Stage,
-			Enabled: spec.Enabled, FailClosed: cfg.FailClosed || spec.FailClosed, TimeoutMS: spec.TimeoutMS,
+			Transport: spec.Transport, Enabled: spec.Enabled, FailClosed: cfg.FailClosed || spec.FailClosed, TimeoutMS: spec.TimeoutMS,
 		})
 	}
 	return pipeline, nil
@@ -108,4 +142,23 @@ func (p *Pipeline) Snapshot() []Status {
 		return nil
 	}
 	return append([]Status(nil), p.sidecars...)
+}
+
+// Lookup returns the immutable deployment binding for one configured sidecar.
+// Callers must not retain or mutate the returned value; it is copied so a
+// Runtime generation owns a stable connection definition after activation.
+func (p *Pipeline) Lookup(name string) (Spec, Status, bool) {
+	if p == nil {
+		return Spec{}, Status{}, false
+	}
+	spec, exists := p.specs[name]
+	if !exists {
+		return Spec{}, Status{}, false
+	}
+	for _, status := range p.sidecars {
+		if status.Name == name {
+			return spec, status, true
+		}
+	}
+	return Spec{}, Status{}, false
 }

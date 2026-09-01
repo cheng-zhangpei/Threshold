@@ -36,6 +36,13 @@ message DecideRequest {
   // Preferred typed parameter representation. params is retained only for
   // source compatibility with early clients.
   string params_json = 6;
+  InvocationOrigin origin = 7;
+}
+message InvocationOrigin {
+  string app_id = 1;
+  string method = 2;
+  string path = 3;
+  string body_json = 4;
 }
 message DecisionReply {
   string domain_id = 1;

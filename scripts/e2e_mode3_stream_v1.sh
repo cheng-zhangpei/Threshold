@@ -36,13 +36,18 @@ done
 [[ -x "$ADMIN_BIN" ]] || die "Linux adminctl binary not found: $ADMIN_BIN"
 
 mkdir -p "$WORK/data/ca" "$WORK/data/certs" "$WORK/data/wal" "$WORK/log" "$WORK/build"
-cp "$ROOT/data/ca/ca.crt" "$WORK/data/ca/ca.crt"
-cp "$ROOT/data/certs/server.crt" "$WORK/data/certs/server.crt"
-cp "$ROOT/data/certs/server.key" "$WORK/data/certs/server.key"
-cp "$ROOT/data/certs/adminctl-client.crt" "$WORK/data/certs/adminctl-client.crt"
-cp "$ROOT/data/certs/adminctl-client.key" "$WORK/data/certs/adminctl-client.key"
-cp "$ROOT/data/certs/test-device-001.crt" "$WORK/data/certs/test-device-001.crt"
-cp "$ROOT/data/certs/test-device-001.key" "$WORK/data/certs/test-device-001.key"
+
+# Keep this E2E test hermetic: the Server enables gRPC mTLS whenever it finds
+# ./data/certs/server.crt, while adminctl expects its own client certificate at
+# ./data/certs/adminctl-client.{crt,key}. Generating all material in WORK avoids
+# silently depending on untracked certificates left in the repository checkout.
+"$ADMIN_BIN" ca init -dir "$WORK/data/ca" >/dev/null
+"$ADMIN_BIN" cert issue -type server -hosts "127.0.0.1,localhost" \
+    -ca-dir "$WORK/data/ca" -out-dir "$WORK/data/certs" >/dev/null
+"$ADMIN_BIN" cert issue -type client -uuid "adminctl-client" \
+    -ca-dir "$WORK/data/ca" -out-dir "$WORK/data/certs" >/dev/null
+"$ADMIN_BIN" cert issue -type client -uuid "test-device-001" \
+    -ca-dir "$WORK/data/ca" -out-dir "$WORK/data/certs" >/dev/null
 
 cmake -S "$ROOT/libthreshold" -B "$WORK/build" >/dev/null
 cmake --build "$WORK/build" -j2 >/dev/null

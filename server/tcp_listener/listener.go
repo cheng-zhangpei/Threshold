@@ -130,6 +130,7 @@ type DecisionEvaluator interface {
 }
 
 type Deps struct {
+	// 这个Deps里面本质上其实可以理解为listener往后的插件
 	Router   *router_v2.Router
 	Engine   DecisionEvaluator
 	Portrait *portrait.Store
@@ -526,12 +527,12 @@ func (l *Listener) Start() error {
 	if tlsCfg.ClientAuth == tls.NoClientCert {
 		log.Printf("[tcplistener] TLS: one-way (no client cert required)")
 	}
-
+	// 这里建立了TLS连接
 	ln, err := tls.Listen("tcp", l.cfg.ListenAddr, tlsCfg)
 	if err != nil {
 		return fmt.Errorf("tls listen on %s: %w", l.cfg.ListenAddr, err)
 	}
-
+	// 这是一个corner case
 	l.lifecycleMu.Lock()
 	if l.closing {
 		l.lifecycleMu.Unlock()
@@ -541,10 +542,11 @@ func (l *Listener) Start() error {
 	l.ln = ln
 	l.readyOnce.Do(func() { close(l.readyCh) })
 	l.lifecycleMu.Unlock()
-
+	// Start 退出时，关闭 listener
 	defer func() {
 		_ = ln.Close()
 		l.lifecycleMu.Lock()
+		// 只清理自己的引用
 		if l.ln == ln {
 			l.ln = nil
 		}
@@ -552,7 +554,7 @@ func (l *Listener) Start() error {
 	}()
 
 	log.Printf("[tcplistener] listening on %s (TLS)", l.cfg.ListenAddr)
-
+	// 建立链接之后传递数据帧
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -565,9 +567,10 @@ func (l *Listener) Start() error {
 				continue
 			}
 		}
-
+		// sem 信号量限流 (MaxConns)
 		select {
 		case l.sem <- struct{}{}:
+			// 按照我们之前的设计，我们在listener这一层还有一个连接池
 			if !l.registerConn(conn) {
 				<-l.sem
 				_ = conn.Close()
@@ -578,6 +581,7 @@ func (l *Listener) Start() error {
 					<-l.sem
 					l.unregisterConn(tlsConn)
 				}()
+				// 这里为了最大的并行性能，所以对每一个连接的handle都会单独开一个线程去处理
 				l.handle(tlsConn)
 			}(conn.(*tls.Conn))
 		default:
@@ -591,11 +595,50 @@ func (l *Listener) Start() error {
 // handle
 // ============================================================
 
+// Mode3 握手协议版本与数据面语义
+//
+// Listener 支持三种握手版本，对应两种完全不同的数据面模型：
+//
+// ┌────────┬──────────────────────────────────────────────────
+// │ 版本   │ 语义
+// ├────────┼────────────────────────────────────────────────────
+// │ v1     │ 基础握手（mTLS）。适用于 HTTP 等请求-响应协议。
+// │        │ 一个 TLS 连接内循环处理多个请求帧，每帧对应一条完整请求。
+// │        │ 服务端解析应用层协议（HTTP Host/Path/Header），执行路由、
+// │        │ 跨应用白名单、字段过滤，再转发到后端并读取完整响应。
+// │        │ 适用场景：客户端需要 HTTP 级别安全策略（Header 注入、
+// │        │ Cookie 隔离、跨应用授权）。
+// ├────────┼─────────────────────────────────────────────────────
+// │ v2     │ v1 + 动态密钥认证。数据面语义与 v1 完全相同，
+// │        │ 仅在握手阶段增加 HMAC 时间窗口令牌验证。
+// │        │ 适用场景：设备无法持有长期证书，需要前向安全的短期密钥。
+// ├────────┼────────────────────────────────────────────────────
+// │ v3     │ Stream V1 能力协商。握手阶段完成认证、指纹、Region 准入
+// │        │ 和目标路由后，进入全双工 TCP 字节流转发。
+// │        │ 一帧只是一块有序字节，不代表完整请求。服务端不解析应用层
+// │        │ 协议，不执行 Header/Cookie 过滤，不做跨应用授权。
+// │        │ 一个 TLS 会话严格绑定一个目标 TCP 连接，不复用连接池。
+// │        │ 适用场景：Redis/MySQL/自定义 RPC 等非 HTTP 协议，
+// │        │ 或需要 HTTP keep-alive、服务端推送、pipeline 等长连接语义。
+// └────────┴────────────────────────────────────────────────────
+//
+// 选择：
+//   - 需要 HTTP L7 安全策略（Header 注入、跨应用白名单、字段过滤） → 用 v1/v2
+//   - 非 HTTP 协议（Redis、MySQL、gRPC 等）                        → 用 v3
+//   - HTTP 但需要 keep-alive / 服务端推送 / 大文件流式传输         → 用 v3
+//   - 设备无法持有长期证书                                         → 用 v2 或 v3+DynKey
+//
+// v3 的安全边界：
+//   Stream V1 只在连接建立时做一次性安全决策（认证 + 指纹 + 路由），
+//   连接建立后的业务字节是透明转发的。L7 级别的安全策略需要后续的
+//   流式协议解析器才能恢复，在此之前 v3 不提供 HTTP/Cookie/Redis
+//   命令级别的检查。
+
 func (l *Listener) handle(conn *tls.Conn) {
 	defer conn.Close()
-
+	// 这个位置我们将持有的连接下放到每一个线程里面
 	conn.SetDeadline(time.Now().Add(l.cfg.TLSHandshakeTimeout))
-
+	//  在线程内才真正开始进行Handshake的处理
 	if err := conn.Handshake(); err != nil {
 		log.Printf("[tcplistener] TLS handshake failed: %v", err)
 		return
@@ -611,6 +654,7 @@ func (l *Listener) handle(conn *tls.Conn) {
 	conn.SetDeadline(time.Time{})
 
 	if isStreamV3Handshake(raw) {
+		// 将V3的握手包转移一下
 		l.handleStreamV1(conn, remote, raw)
 		return
 	}
@@ -678,7 +722,7 @@ func (l *Listener) handle(conn *tls.Conn) {
 		}
 	}
 
-	// ── 发送握手响应 ──
+	// 发送握手响应，在所有的密钥和证书验证结束之后我们在这里才正式的进入后面的更深一层的处理中
 	conn.SetWriteDeadline(time.Now().Add(l.cfg.WriteTimeout))
 	if err := writeRespFrame(conn, StatusOK, nil); err != nil {
 		return
@@ -707,8 +751,22 @@ func (l *Listener) handle(conn *tls.Conn) {
 	}
 }
 
+// secureRoute 是 Legacy v1/v2 数据面的单次请求处理入口。
+//
+// 两条路径都会真实连接后端、发送请求、读取完整响应后返回给客户端：
+//
+//	有 SR (rt.Process): 完整安全链路
+//	  协议检测 → 路由解析 → 白名单/字段过滤 → 连接后端 → 转发 → 读响应 → 响应过滤
+//	  返回的 ForwardResponse.Payload 就是后端的真实响应（经过字段过滤后的）。
+//
+//	无 SR (forwardWithPool): 直连后端
+//	  不做协议解析，不做过滤，原始字节转发。
+//
+// 两条路径的共同点：都由 Listener 完成「读请求帧 → 处理 → 写响应帧」的完整往返，
+// 客户端收到的 StatusOK + Payload 就是一次完整的后端应答。
 func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remote string, reqData []byte, authMode byte) {
 	if rt := l.getRuntime(); rt != nil {
+		// 这里我们正式进入runtime这一层
 		resp := rt.Process(&security.ForwardRequest{
 			ConnID:     connID,
 			DeviceUUID: deviceUUID,
@@ -727,6 +785,7 @@ func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remot
 		}
 		writeRespFrame(conn, StatusOK, resp.Payload)
 	} else {
+		// 这里就是在没有runtime的场景下直连后端了
 		l.forwardWithPool(conn, target, reqData, authMode)
 	}
 }

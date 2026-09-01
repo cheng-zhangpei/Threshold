@@ -242,7 +242,8 @@ type DecideRequest struct {
 	Params                map[string]string      `protobuf:"bytes,5,rep,name=params,proto3" json:"params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Preferred typed parameter representation. params is retained only for
 	// source compatibility with early clients.
-	ParamsJson    string `protobuf:"bytes,6,opt,name=params_json,json=paramsJson,proto3" json:"params_json,omitempty"`
+	ParamsJson    string            `protobuf:"bytes,6,opt,name=params_json,json=paramsJson,proto3" json:"params_json,omitempty"`
+	Origin        *InvocationOrigin `protobuf:"bytes,7,opt,name=origin,proto3" json:"origin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -319,6 +320,81 @@ func (x *DecideRequest) GetParamsJson() string {
 	return ""
 }
 
+func (x *DecideRequest) GetOrigin() *InvocationOrigin {
+	if x != nil {
+		return x.Origin
+	}
+	return nil
+}
+
+type InvocationOrigin struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AppId         string                 `protobuf:"bytes,1,opt,name=app_id,json=appId,proto3" json:"app_id,omitempty"`
+	Method        string                 `protobuf:"bytes,2,opt,name=method,proto3" json:"method,omitempty"`
+	Path          string                 `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	BodyJson      string                 `protobuf:"bytes,4,opt,name=body_json,json=bodyJson,proto3" json:"body_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InvocationOrigin) Reset() {
+	*x = InvocationOrigin{}
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InvocationOrigin) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InvocationOrigin) ProtoMessage() {}
+
+func (x *InvocationOrigin) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InvocationOrigin.ProtoReflect.Descriptor instead.
+func (*InvocationOrigin) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *InvocationOrigin) GetAppId() string {
+	if x != nil {
+		return x.AppId
+	}
+	return ""
+}
+
+func (x *InvocationOrigin) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *InvocationOrigin) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *InvocationOrigin) GetBodyJson() string {
+	if x != nil {
+		return x.BodyJson
+	}
+	return ""
+}
+
 type DecisionReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DomainId      string                 `protobuf:"bytes,1,opt,name=domain_id,json=domainId,proto3" json:"domain_id,omitempty"`
@@ -335,7 +411,7 @@ type DecisionReply struct {
 
 func (x *DecisionReply) Reset() {
 	*x = DecisionReply{}
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[4]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -347,7 +423,7 @@ func (x *DecisionReply) String() string {
 func (*DecisionReply) ProtoMessage() {}
 
 func (x *DecisionReply) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[4]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -360,7 +436,7 @@ func (x *DecisionReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecisionReply.ProtoReflect.Descriptor instead.
 func (*DecisionReply) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{4}
+	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *DecisionReply) GetDomainId() string {
@@ -429,7 +505,7 @@ type CommitRequest struct {
 
 func (x *CommitRequest) Reset() {
 	*x = CommitRequest{}
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[5]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -441,7 +517,7 @@ func (x *CommitRequest) String() string {
 func (*CommitRequest) ProtoMessage() {}
 
 func (x *CommitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[5]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -454,7 +530,7 @@ func (x *CommitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitRequest.ProtoReflect.Descriptor instead.
 func (*CommitRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{5}
+	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CommitRequest) GetDomainId() string {
@@ -480,7 +556,7 @@ type CommitReply struct {
 
 func (x *CommitReply) Reset() {
 	*x = CommitReply{}
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[6]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -492,7 +568,7 @@ func (x *CommitReply) String() string {
 func (*CommitReply) ProtoMessage() {}
 
 func (x *CommitReply) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[6]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -505,7 +581,7 @@ func (x *CommitReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitReply.ProtoReflect.Descriptor instead.
 func (*CommitReply) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{6}
+	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CommitReply) GetStateVersion() uint64 {
@@ -525,7 +601,7 @@ type AbortRequest struct {
 
 func (x *AbortRequest) Reset() {
 	*x = AbortRequest{}
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[7]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -537,7 +613,7 @@ func (x *AbortRequest) String() string {
 func (*AbortRequest) ProtoMessage() {}
 
 func (x *AbortRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[7]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -550,7 +626,7 @@ func (x *AbortRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortRequest.ProtoReflect.Descriptor instead.
 func (*AbortRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{7}
+	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AbortRequest) GetDomainId() string {
@@ -575,7 +651,7 @@ type AbortReply struct {
 
 func (x *AbortReply) Reset() {
 	*x = AbortReply{}
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[8]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -587,7 +663,7 @@ func (x *AbortReply) String() string {
 func (*AbortReply) ProtoMessage() {}
 
 func (x *AbortReply) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[8]
+	mi := &file_pkg_proto_sage_runtime_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -600,7 +676,7 @@ func (x *AbortReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortReply.ProtoReflect.Descriptor instead.
 func (*AbortReply) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{8}
+	return file_pkg_proto_sage_runtime_proto_rawDescGZIP(), []int{9}
 }
 
 var File_pkg_proto_sage_runtime_proto protoreflect.FileDescriptor
@@ -626,7 +702,7 @@ const file_pkg_proto_sage_runtime_proto_rawDesc = "" +
 	"\vguard_count\x18\t \x01(\x04R\n" +
 	"guardCount\x12#\n" +
 	"\rstate_version\x18\n" +
-	" \x01(\x04R\fstateVersion\"\xae\x02\n" +
+	" \x01(\x04R\fstateVersion\"\xe9\x02\n" +
 	"\rDecideRequest\x12\x1b\n" +
 	"\tdomain_id\x18\x01 \x01(\tR\bdomainId\x126\n" +
 	"\x17expected_domain_version\x18\x02 \x01(\tR\x15expectedDomainVersion\x12\x14\n" +
@@ -634,10 +710,16 @@ const file_pkg_proto_sage_runtime_proto_rawDesc = "" +
 	"\x04tool\x18\x04 \x01(\tR\x04tool\x12B\n" +
 	"\x06params\x18\x05 \x03(\v2*.sage.runtime.v1.DecideRequest.ParamsEntryR\x06params\x12\x1f\n" +
 	"\vparams_json\x18\x06 \x01(\tR\n" +
-	"paramsJson\x1a9\n" +
+	"paramsJson\x129\n" +
+	"\x06origin\x18\a \x01(\v2!.sage.runtime.v1.InvocationOriginR\x06origin\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x93\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"r\n" +
+	"\x10InvocationOrigin\x12\x15\n" +
+	"\x06app_id\x18\x01 \x01(\tR\x05appId\x12\x16\n" +
+	"\x06method\x18\x02 \x01(\tR\x06method\x12\x12\n" +
+	"\x04path\x18\x03 \x01(\tR\x04path\x12\x1b\n" +
+	"\tbody_json\x18\x04 \x01(\tR\bbodyJson\"\x93\x02\n" +
 	"\rDecisionReply\x12\x1b\n" +
 	"\tdomain_id\x18\x01 \x01(\tR\bdomainId\x12%\n" +
 	"\x0edomain_version\x18\x02 \x01(\tR\rdomainVersion\x12#\n" +
@@ -681,36 +763,38 @@ func file_pkg_proto_sage_runtime_proto_rawDescGZIP() []byte {
 	return file_pkg_proto_sage_runtime_proto_rawDescData
 }
 
-var file_pkg_proto_sage_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_pkg_proto_sage_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_pkg_proto_sage_runtime_proto_goTypes = []any{
 	(*LoadDomainRequest)(nil),      // 0: sage.runtime.v1.LoadDomainRequest
 	(*GetDomainStatusRequest)(nil), // 1: sage.runtime.v1.GetDomainStatusRequest
 	(*DomainStatus)(nil),           // 2: sage.runtime.v1.DomainStatus
 	(*DecideRequest)(nil),          // 3: sage.runtime.v1.DecideRequest
-	(*DecisionReply)(nil),          // 4: sage.runtime.v1.DecisionReply
-	(*CommitRequest)(nil),          // 5: sage.runtime.v1.CommitRequest
-	(*CommitReply)(nil),            // 6: sage.runtime.v1.CommitReply
-	(*AbortRequest)(nil),           // 7: sage.runtime.v1.AbortRequest
-	(*AbortReply)(nil),             // 8: sage.runtime.v1.AbortReply
-	nil,                            // 9: sage.runtime.v1.DecideRequest.ParamsEntry
+	(*InvocationOrigin)(nil),       // 4: sage.runtime.v1.InvocationOrigin
+	(*DecisionReply)(nil),          // 5: sage.runtime.v1.DecisionReply
+	(*CommitRequest)(nil),          // 6: sage.runtime.v1.CommitRequest
+	(*CommitReply)(nil),            // 7: sage.runtime.v1.CommitReply
+	(*AbortRequest)(nil),           // 8: sage.runtime.v1.AbortRequest
+	(*AbortReply)(nil),             // 9: sage.runtime.v1.AbortReply
+	nil,                            // 10: sage.runtime.v1.DecideRequest.ParamsEntry
 }
 var file_pkg_proto_sage_runtime_proto_depIdxs = []int32{
-	9, // 0: sage.runtime.v1.DecideRequest.params:type_name -> sage.runtime.v1.DecideRequest.ParamsEntry
-	0, // 1: sage.runtime.v1.SageRuntime.LoadDomain:input_type -> sage.runtime.v1.LoadDomainRequest
-	1, // 2: sage.runtime.v1.SageRuntime.GetDomainStatus:input_type -> sage.runtime.v1.GetDomainStatusRequest
-	3, // 3: sage.runtime.v1.SageRuntime.Decide:input_type -> sage.runtime.v1.DecideRequest
-	5, // 4: sage.runtime.v1.SageRuntime.Commit:input_type -> sage.runtime.v1.CommitRequest
-	7, // 5: sage.runtime.v1.SageRuntime.Abort:input_type -> sage.runtime.v1.AbortRequest
-	2, // 6: sage.runtime.v1.SageRuntime.LoadDomain:output_type -> sage.runtime.v1.DomainStatus
-	2, // 7: sage.runtime.v1.SageRuntime.GetDomainStatus:output_type -> sage.runtime.v1.DomainStatus
-	4, // 8: sage.runtime.v1.SageRuntime.Decide:output_type -> sage.runtime.v1.DecisionReply
-	6, // 9: sage.runtime.v1.SageRuntime.Commit:output_type -> sage.runtime.v1.CommitReply
-	8, // 10: sage.runtime.v1.SageRuntime.Abort:output_type -> sage.runtime.v1.AbortReply
-	6, // [6:11] is the sub-list for method output_type
-	1, // [1:6] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	10, // 0: sage.runtime.v1.DecideRequest.params:type_name -> sage.runtime.v1.DecideRequest.ParamsEntry
+	4,  // 1: sage.runtime.v1.DecideRequest.origin:type_name -> sage.runtime.v1.InvocationOrigin
+	0,  // 2: sage.runtime.v1.SageRuntime.LoadDomain:input_type -> sage.runtime.v1.LoadDomainRequest
+	1,  // 3: sage.runtime.v1.SageRuntime.GetDomainStatus:input_type -> sage.runtime.v1.GetDomainStatusRequest
+	3,  // 4: sage.runtime.v1.SageRuntime.Decide:input_type -> sage.runtime.v1.DecideRequest
+	6,  // 5: sage.runtime.v1.SageRuntime.Commit:input_type -> sage.runtime.v1.CommitRequest
+	8,  // 6: sage.runtime.v1.SageRuntime.Abort:input_type -> sage.runtime.v1.AbortRequest
+	2,  // 7: sage.runtime.v1.SageRuntime.LoadDomain:output_type -> sage.runtime.v1.DomainStatus
+	2,  // 8: sage.runtime.v1.SageRuntime.GetDomainStatus:output_type -> sage.runtime.v1.DomainStatus
+	5,  // 9: sage.runtime.v1.SageRuntime.Decide:output_type -> sage.runtime.v1.DecisionReply
+	7,  // 10: sage.runtime.v1.SageRuntime.Commit:output_type -> sage.runtime.v1.CommitReply
+	9,  // 11: sage.runtime.v1.SageRuntime.Abort:output_type -> sage.runtime.v1.AbortReply
+	7,  // [7:12] is the sub-list for method output_type
+	2,  // [2:7] is the sub-list for method input_type
+	2,  // [2:2] is the sub-list for extension type_name
+	2,  // [2:2] is the sub-list for extension extendee
+	0,  // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_pkg_proto_sage_runtime_proto_init() }
@@ -724,7 +808,7 @@ func file_pkg_proto_sage_runtime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_proto_sage_runtime_proto_rawDesc), len(file_pkg_proto_sage_runtime_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

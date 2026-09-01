@@ -614,11 +614,12 @@ func (h *Handler) GetSecurityRuntimeStatus(ctx context.Context, req *pb.GetSecur
 			})
 		}
 	}
-	if aware, ok := h.runtime.(security.SAGEDomainAware); ok {
-		for _, item := range aware.SAGEDomains() {
-			response.SageDomains = append(response.SageDomains, &pb.SAGEDomainRuntimeStatus{
-				Id: item.ID, State: string(item.State), AppId: item.AppID, PathPrefix: item.PathPrefix,
-				Sidecar: item.Sidecar, Manifest: item.Manifest, DomainVersion: item.DomainVersion, Reason: item.Reason,
+	if aware, ok := h.runtime.(security.RuntimePluginAware); ok {
+		for _, item := range aware.RuntimePlugins() {
+			response.RuntimePlugins = append(response.RuntimePlugins, &pb.ExternalRuntimePluginStatus{
+				Name: item.Name, Kind: item.Kind, Endpoint: item.Endpoint, Generation: item.Generation,
+				ConfigSha256: item.ConfigSHA256, CommitMode: string(item.CommitMode), ScopeAppId: item.ScopeAppID,
+				ScopePathPrefix: item.ScopePathPrefix, Ready: item.Ready, Sidecar: item.Sidecar,
 			})
 		}
 	}
@@ -638,12 +639,19 @@ func logReloadConfig(cfgPath string, sr *config.SecurityRuntimeConfig) {
 		log.Printf("[RELOAD]     - %s -> %s  %s %s", r.From, r.To, r.Method, strings.Join(r.Paths, ","))
 	}
 	log.Printf("[RELOAD]   Field Filters: %d apps", len(sr.FieldFilter))
+	log.Printf("[RELOAD]   Runtime Plugins: enabled=%t fail_closed=%t configured=%d",
+		sr.RuntimePlugins.Enabled, sr.RuntimePlugins.FailClosed, len(sr.RuntimePlugins.Plugins))
+	for _, plugin := range sr.RuntimePlugins.Plugins {
+		log.Printf("[RELOAD]     - %s: sidecar=%s kind=%s enabled=%t generation=%s app=%s scope=%s commit=%s",
+			plugin.Name, plugin.Sidecar, plugin.Kind, plugin.Enabled, plugin.Generation,
+			plugin.Scope.AppID, plugin.Scope.PathPrefix, plugin.CommitMode)
+	}
 	for _, f := range sr.FieldFilter {
 		log.Printf("[RELOAD]     - %s: strip_headers=%v strip_cookies=%v cookie_domain=%s",
 			f.App, f.StripHeaders, f.StripCookies, f.CookieDomain)
 	}
 	log.Printf("[RELOAD]   Identity Header: %s", sr.Identity.Header)
-	log.Printf("[RELOAD]   Sidecars: %d, SAGE Domains: %d", len(sr.Sidecars.Sidecars), len(sr.SAGEDomains.Domains))
+	log.Printf("[RELOAD]   Sidecars: %d", len(sr.Sidecars.Sidecars))
 	log.Printf("[RELOAD] ======================================================")
 }
 

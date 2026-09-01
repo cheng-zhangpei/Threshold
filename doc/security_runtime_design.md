@@ -1,6 +1,5 @@
 # Security Runtime 设计文档
 
-@author：程章培
 
 [toc]
 
@@ -565,3 +564,17 @@ server/security/
 ```
 
 每个文件独立可测试，不依赖其他模块的运行时状态。模块间通过接口交互，单元测试时 mock。
+
+---
+
+## 六、外部 Runtime 插件框架（已实现）
+
+　　Security Runtime 现在支持由 `security_runtime.runtime_plugins` 配置启用的进程外决策插件。通用接口定义在 `pkg/proto/runtime_plugin.proto`，外部微服务必须实现 `GetInfo`、`Configure`、`GetStatus`、`Decide`、`Commit` 和 `Abort`，并声明 `threshold.runtime.plugin.v1` API 与 `transactional_decision_v1` 能力。Threshold 保留认证、指纹、可信路由、作用域选择和实际后端副作用的所有权，插件只负责事务化允许或拒绝。
+
+　　插件管理器在 Runtime 新代际构建时先从 Sidecar Pipeline 取得部署绑定，再完成配置校验、TLS 或显式 insecure 连接、能力握手、外部配置下发和 Ready 复核。Sidecar 拥有 endpoint、TLS、timeout、stage 和 fail-closed 策略；插件拥有 kind、generation、作用域和操作映射。每个运行插件必须绑定启用的 `type: runtime_plugin`、`stage: transactional` Sidecar，不能和它冲突地声明 endpoint 或 timeout。实例标识由插件名称和 generation 共同组成；新代际全部激活后才原子替换旧 Runtime，失败时关闭临时连接并保留旧代际。受插件管理的 App/路径作用域内，未知操作、参数提取失败、超时、代际不一致、未指定决策、缺失事务标识及 Commit/Abort 失败均 fail-closed。相同 App 下的插件作用域不允许重叠。
+
+　　当前操作级插件接入 HTTP Legacy Adapter。在完成本地应用路由、跨应用授权与字段处理后、调用后端前执行 `Decide`。`before_effect` 在后端调用前提交事务，提交失败则阻止后端；`after_effect` 在后端成功后提交，后端失败时终止事务。该模型不承诺插件状态与外部后端之间的分布式原子事务。Mode3 Stream V1 仍只执行连接级 RoutePlan，不把无协议边界的 TCP Chunk 发送给插件。
+
+　　SAGE Runtime 通过独立的 `sage-runtime-plugin-adapter` 接入。适配器北向实现通用协议，南向调用 SAGE 原生 gRPC；manifest 由通用 `Configure` 下发，SAGE 验证通过且 domain version 与 generation 一致后才 Ready。外部安全决策只经 `runtime_plugins → sidecar` 进入 Base Security Runtime；旧 `sage_domains` 本地兼容路径已删除。完整协议、配置、安全语义、SAGE 限制、测试证据和 review 路径见 `doc/security_runtime_external_plugin.md`。
+
+　　运维面通过 `adminctl runtime-status` 展示插件名称、所属 Sidecar、种类、端点、generation、配置 SHA-256、提交模式、作用域和 Ready。当前启动健康门禁由 `GetInfo → Configure → GetStatus` 构成；持续健康探测、熔断和可编排 Sidecar 拓扑尚未实现，不能把启动 Ready 表述为运行期高可用。日志不记录配置正文、Token、事务内部数据或完整请求体。生产插件连接应使用 TLS 或 mTLS；`insecure` 只允许在受控的本机开发环境显式配置。

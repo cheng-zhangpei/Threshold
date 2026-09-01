@@ -27,7 +27,7 @@ func TestSageRuntimeWireContract(t *testing.T) {
 	}
 	manifestPath := os.Getenv("SAGE_DOMAIN_MANIFEST")
 	if manifestPath == "" {
-		manifestPath = filepath.Clean(`A:\personal_project\SAGE\sage\runtime\examples\support_domain.yaml`)
+		manifestPath = filepath.Clean("sage/runtime/examples/support_domain.yaml")
 	}
 	manifest, err := os.ReadFile(manifestPath)
 	if err != nil {

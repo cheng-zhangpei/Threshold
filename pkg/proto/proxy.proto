@@ -304,22 +304,25 @@ message RuntimeSidecarStatus {
     int32 timeout_ms = 7;
 }
 
-message SAGEDomainRuntimeStatus {
-    string id = 1;
-    string state = 2;
-    string app_id = 3;
-    string path_prefix = 4;
-    string sidecar = 5;
-    string manifest = 6;
-    string domain_version = 7;
-    string reason = 8;
+message ExternalRuntimePluginStatus {
+    string name = 1;
+    string kind = 2;
+    string endpoint = 3;
+    string generation = 4;
+    string config_sha256 = 5;
+    string commit_mode = 6;
+    string scope_app_id = 7;
+    string scope_path_prefix = 8;
+    bool ready = 9;
+    // Sidecar binding owns the endpoint/TLS/timeout used for this plugin.
+    string sidecar = 10;
 }
 
 message GetSecurityRuntimeStatusResponse {
     bool enabled = 1;
     repeated RuntimeSidecarStatus sidecars = 2;
-    repeated SAGEDomainRuntimeStatus sage_domains = 3;
     string reason = 4;
+    repeated ExternalRuntimePluginStatus runtime_plugins = 5;
 }
 
 // ============================================================

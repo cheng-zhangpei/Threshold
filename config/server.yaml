@@ -372,23 +372,49 @@ security_runtime:
       strip_cookies: ["app_b_session"]
       cookie_domain: ".app-b.xxx.com"
 
-  # Registered but not yet executed in the forwarding path.  This lets the
-  # Security Runtime expose a stable sidecar pipeline while domain/scenario
-  # binding for stateful plugins such as SAGE is designed separately.
+  # Sidecar Pipeline owns external Runtime deployment bindings. A Runtime
+  # plugin references one of these names instead of independently defining its
+  # endpoint, TLS settings or timeout. The current topology is a single
+  # ordered registry; DAG/fan-out composition and continuous health probes are
+  # deliberately deferred until their failure semantics are specified.
   sidecar_pipeline:
     enabled: true
     fail_closed: true
     sidecars:
-      - name: "sage"
-        type: "grpc"
-        endpoint: "127.0.0.1:50061"
+      - name: "sage-runtime"
+        # This endpoint is the Threshold RuntimePlugin adapter, not the SAGE
+        # native service. The adapter may run as a local sidecar and forwards
+        # to SAGE using its private protocol.
+        type: "runtime_plugin"
+        endpoint: "127.0.0.1:50062"
+        transport: "insecure"  # local development only; production uses tls
         stage: "transactional"
         enabled: true
-        timeout_ms: 50
+        timeout_ms: 1000
 
-  # Runtime bindings only. Formal reads/writes/gen semantics remain solely in
-  # the referenced SAGE manifest. Enable after the referenced app and manifest
-  # have been configured and activated.
-  sage_domains:
+  # Generic out-of-process Runtime plugin chain. Every enabled plugin must
+  # implement pkg/proto/runtime_plugin.proto and bind to an enabled
+  # sidecar_pipeline entry of type runtime_plugin. The Sidecar owns endpoint,
+  # transport and timeout; the plugin owns contract, generation and scope.
+  runtime_plugins:
     enabled: false
-    domains: []
+    fail_closed: true
+    plugins: []
+    # SAGE example (start the adapter on :50062, then replace plugins: []):
+    # plugins:
+    #   - name: "sage-support"
+    #     sidecar: "sage-runtime"
+    #     kind: "sage"
+    #     enabled: true
+    #     fail_closed: true
+    #     generation: "2026-08-12-demo-1"
+    #     config_file: "A:/personal_project/SAGE/sage/runtime/examples/support_domain.yaml"
+    #     config_format: "yaml"
+    #     commit_mode: "before_effect"
+    #     scope: {app_id: "support", path_prefix: "/v1/support"}
+    #     operations:
+    #       - method: "POST"
+    #         path: "/v1/support/{ticket_id}/send"
+    #         namespace: "ops"
+    #         name: "send_slack"
+    #         params: {ticket_id: "path.ticket_id", channel: "body.channel"}

@@ -172,6 +172,10 @@ func main() {
 		}
 		secRuntime = rt
 		log.Println("[security_runtime] initialized: enabled=true")
+		// Sidecar Pipeline owns the deployment-facing binding for every external
+		// Runtime: endpoint, transport, timeout and fail-closed policy. Logging
+		// below reports registration only; RuntimePlugin activation performs the
+		// stronger startup readiness gate through gRPC GetInfo/Configure/GetStatus.
 		if aware, ok := rt.(security.SidecarAware); ok {
 			for _, registered := range aware.Sidecars() {
 				log.Printf("[security_runtime] sidecar registered: name=%s type=%s stage=%s enabled=%t fail_closed=%t endpoint=%s timeout_ms=%d",
@@ -179,17 +183,18 @@ func main() {
 					registered.FailClosed, registered.Endpoint, registered.TimeoutMS)
 			}
 		}
-		if aware, ok := rt.(security.SAGEDomainAware); ok {
-			for _, domain := range aware.SAGEDomains() {
-				log.Printf("[security_runtime] SAGE domain loaded: id=%s state=%s app_id=%s path_prefix=%s sidecar=%s domain_version=%s manifest=%s",
-					domain.ID, domain.State, domain.AppID, domain.PathPrefix, domain.Sidecar,
-					domain.DomainVersion, domain.Manifest)
+
+		if aware, ok := rt.(security.RuntimePluginAware); ok {
+			for _, plugin := range aware.RuntimePlugins() {
+				log.Printf("[security_runtime] runtime plugin ready: name=%s sidecar=%s kind=%s endpoint=%s generation=%s config_sha256=%s commit_mode=%s scope_app=%s scope_path=%s",
+					plugin.Name, plugin.Sidecar, plugin.Kind, plugin.Endpoint, plugin.Generation, plugin.ConfigSHA256,
+					plugin.CommitMode, plugin.ScopeAppID, plugin.ScopePathPrefix)
 			}
 		}
 	}
 
 	// 单 Region 兼容装配仍复用原 fingerprint.Tree 和 Bolt/WAL，只在其上增加
-	// Resolver → Region → Node 边界，为将来替换 RaftRegion 固化调用方向。
+	// Resolver（将目录树中设备的uuid映射为region的route key） → Region → Node 边界，为将来替换 RaftRegion 固化调用方向。
 	resolver := sharding.NewSingleRegionResolver()
 	localRegion, err := region.NewLocalRegion(resolver.Descriptor(), fpTree)
 	if err != nil {
@@ -217,6 +222,7 @@ func main() {
 		resolver.Descriptor().EndSlot, resolver.Descriptor().Epoch, cfg.Distributed.Enabled)
 
 	// --- Global Reloader ---
+	// reloader 是热加载的统一调度器， 他的作用是将我们所有的热加载统一到一个组件里面去
 	reloader := reload.NewGlobalReloader(cfgPath)
 
 	grpcServer, err := servergrpc.New(cfg, fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, store, grpcCreds, thresholdNode.Runtime(), cfgPath, reloader)
@@ -246,7 +252,7 @@ func main() {
 			ListenAddr: dc.ListenAddr,
 			CertFile:   dc.CertFile,
 			KeyFile:    dc.KeyFile,
-			CACertFile: "./data/ca/ca.crt",
+			CACertFile: dc.CACertFile,
 
 			// 连接池
 			MaxConns:    dc.MaxConns,
@@ -268,7 +274,7 @@ func main() {
 			MaxPayloadSize:  dc.MaxPayloadSize,
 			MaxResponseSize: dc.MaxResponseSize,
 		}
-
+		// 动态key初始化
 		var dynKeyMgr *dynkey.Manager
 		if dc.DynamicKey.Enabled {
 			var dkErr error

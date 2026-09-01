@@ -4,13 +4,12 @@ import (
 	"Threshold/server/security/authz"
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
-	"Threshold/server/security/sagedomain"
+	"Threshold/server/security/runtimeplugin"
 	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
 	"fmt"
 	"reflect"
 	"sync"
-	"time"
 )
 
 type ForwardRequest struct {
@@ -69,20 +68,21 @@ type StreamPlanner interface {
 	PlanStream(req *StreamRequest) (*StreamPlan, error)
 }
 
-// SidecarAware exposes registered extension metadata without making a sidecar
-// part of the current forwarding path. It is the stable hand-off point for the
-// later PreCommit/Commit/Abort execution integration.
+// SidecarAware exposes deployment metadata used by RuntimePlugin bindings.
 type SidecarAware interface {
 	Sidecars() []sidecar.Status
 }
 
-// SAGEDomainAware exposes immutable bindings and supports testing the
-// request-to-declared-action bridge before gRPC enforcement is enabled.
-type SAGEDomainAware interface {
-	SAGEDomains() []sagedomain.Status
-	ResolveSAGEAction(req sagedomain.Request) (sagedomain.Match, error)
+// RuntimePluginAware exposes only non-secret activation metadata for
+// configured out-of-process Runtime plugins.
+// 真正参与请求决策的通用插件。它实现了完整的 RuntimePlugin gRPC 协议：GetInfo → Configure → GetStatus → Decide → Commit → Abort。每个请求在 adapter_http.go 里会
+//
+//	被发给匹配的 plugin 做允许/拒绝决策
+type RuntimePluginAware interface {
+	RuntimePlugins() []runtimeplugin.Status
 }
 
+// Adapter 这里标注清晰，Adapter是用于解析原始字节流的协议的，我没有偶多个Adapter适用于不同的协议
 type Adapter interface {
 	Name() string
 	Detect(payload []byte) bool
@@ -101,19 +101,17 @@ type defaultRuntime struct {
 	fieldScrubber    *filter.Scrubber
 	identityInjector *identity.Injector
 	sidecarPipeline  *sidecar.Pipeline
-	sageDomains      *sagedomain.Resolver
-	sageEnforcer     sagedomain.Enforcer
+	runtimePlugins   *runtimeplugin.Manager
 }
 
 type RuntimeConfig struct {
-	Upstream     *upstream.UpstreamConfig
-	PoolManager  *upstream.PoolManagerConfig
-	Identity     *identity.Config
-	Authz        *authz.AuthzConfig
-	Filter       *filter.FilterConfig
-	Sidecars     *sidecar.Config
-	SAGEDomains  *sagedomain.Config
-	SAGEEnforcer sagedomain.Enforcer
+	Upstream       *upstream.UpstreamConfig
+	PoolManager    *upstream.PoolManagerConfig
+	Identity       *identity.Config
+	Authz          *authz.AuthzConfig
+	Filter         *filter.FilterConfig
+	Sidecars       *sidecar.Config
+	RuntimePlugins *runtimeplugin.Config
 }
 
 type runtimeComponents struct {
@@ -125,8 +123,7 @@ type runtimeComponents struct {
 	fieldScrubber    *filter.Scrubber
 	identityInjector *identity.Injector
 	sidecarPipeline  *sidecar.Pipeline
-	sageDomains      *sagedomain.Resolver
-	sageEnforcer     sagedomain.Enforcer
+	runtimePlugins   *runtimeplugin.Manager
 }
 
 func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
@@ -145,8 +142,7 @@ func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
 		fieldScrubber:    components.fieldScrubber,
 		identityInjector: components.identityInjector,
 		sidecarPipeline:  components.sidecarPipeline,
-		sageDomains:      components.sageDomains,
-		sageEnforcer:     components.sageEnforcer,
+		runtimePlugins:   components.runtimePlugins,
 	}, nil
 }
 
@@ -176,48 +172,27 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sidecar pipeline: %w", err)
 	}
-	registeredSidecars := make([]string, 0)
-	for _, registered := range sidecarPipeline.Snapshot() {
-		if registered.Enabled {
-			registeredSidecars = append(registeredSidecars, registered.Name)
-		}
-	}
 	appIDs := make([]string, 0)
 	if cfg.Upstream != nil {
 		for _, app := range cfg.Upstream.Apps {
 			appIDs = append(appIDs, app.ID)
 		}
 	}
-	sageDomains, err := sagedomain.NewResolver(cfg.SAGEDomains, registeredSidecars, appIDs)
+	// Sidecar Pipeline owns deployment facts (endpoint/TLS/timeout). The plugin
+	// manager owns only the versioned Runtime contract and its active gRPC
+	// client. Binding before activation prevents SAGE or another Runtime from
+	// silently bypassing the configured sidecar lifecycle boundary.
+	boundPlugins, err := runtimeplugin.BindSidecars(cfg.RuntimePlugins, sidecarPipeline)
 	if err != nil {
-		return nil, fmt.Errorf("sage domains: %w", err)
+		return nil, fmt.Errorf("runtime plugin sidecars: %w", err)
 	}
-	sageEnforcer := cfg.SAGEEnforcer
-	if sageEnforcer == nil {
-		endpoints := make(map[string]string)
-		timeouts := make(map[string]time.Duration)
-		for _, registered := range sidecarPipeline.Snapshot() {
-			if registered.Enabled {
-				endpoints[registered.Name] = registered.Endpoint
-				timeouts[registered.Name] = time.Duration(registered.TimeoutMS) * time.Millisecond
-			}
-		}
-		sageEnforcer, err = sagedomain.NewGRPCEnforcer(cfg.SAGEDomains, endpoints, timeouts, nil)
-		if err != nil {
-			return nil, fmt.Errorf("SAGE enforcer: %w", err)
-		}
+	runtimePlugins, err := runtimeplugin.NewManager(boundPlugins, appIDs)
+	if err != nil {
+		return nil, fmt.Errorf("runtime plugins: %w", err)
 	}
-	readyDomains := make([]string, 0)
-	if cfg.SAGEDomains != nil && cfg.SAGEDomains.Enabled {
-		for _, domain := range cfg.SAGEDomains.Domains {
-			if domain.Enabled {
-				readyDomains = append(readyDomains, domain.ID)
-			}
-		}
-	}
-	sageDomains.MarkReady(readyDomains)
 	tokenManager := authz.NewTokenManager(authzSecret(cfg.Authz))
-	httpAdapter := NewHTTPAdapter(upstreamRouter, poolManager, identityInjector, crossAppAuthz, fieldScrubber, tokenManager).WithSAGE(sageDomains, sageEnforcer)
+	httpAdapter := NewHTTPAdapter(upstreamRouter, poolManager, identityInjector, crossAppAuthz, fieldScrubber, tokenManager).
+		WithRuntimePlugins(runtimePlugins)
 	genericAdapter := NewGenericAdapter(upstreamRouter, poolManager)
 
 	return &runtimeComponents{
@@ -229,8 +204,7 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 		fieldScrubber:    fieldScrubber,
 		identityInjector: identityInjector,
 		sidecarPipeline:  sidecarPipeline,
-		sageDomains:      sageDomains,
-		sageEnforcer:     sageEnforcer,
+		runtimePlugins:   runtimePlugins,
 	}, nil
 }
 
@@ -250,6 +224,7 @@ func (r *defaultRuntime) Process(req *ForwardRequest) *ForwardResponse {
 	if req == nil {
 		return &ForwardResponse{Err: fmt.Errorf("forward request is nil")}
 	}
+	// 这里会遍历adapter列表一个合适的adapter将数据丢出去（按照协议进行路由）
 	for _, adapter := range r.adapters {
 		if adapter.Detect(req.RawPayload) {
 			return adapter.Handle(req)
@@ -286,22 +261,13 @@ func (r *defaultRuntime) Sidecars() []sidecar.Status {
 	return r.sidecarPipeline.Snapshot()
 }
 
-func (r *defaultRuntime) SAGEDomains() []sagedomain.Status {
+func (r *defaultRuntime) RuntimePlugins() []runtimeplugin.Status {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.closed || r.sageDomains == nil {
+	if r.closed || r.runtimePlugins == nil {
 		return nil
 	}
-	return r.sageDomains.Snapshot()
-}
-
-func (r *defaultRuntime) ResolveSAGEAction(req sagedomain.Request) (sagedomain.Match, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if r.closed {
-		return sagedomain.Match{}, fmt.Errorf("security runtime is closed")
-	}
-	return r.sageDomains.Resolve(req)
+	return r.runtimePlugins.Snapshot()
 }
 
 // Reload builds and validates a complete replacement before publishing any
@@ -318,14 +284,8 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 		r.mu.Unlock()
 		return fmt.Errorf("security runtime reload: %w", err)
 	}
-	// A routing generation change invalidates the formal binding unless the
-	// operator supplies a SAGE-domain generation in the same atomic reload.
-	if update.Upstream != nil && update.SAGEDomains == nil {
-		components.sageDomains.MarkAppsStale(changedUpstreamApps(r.cfg.Upstream, merged.Upstream),
-			"Threshold topology changed without a replacement SAGE domain generation")
-	}
 	oldPoolManager := r.poolManager
-	oldSAGEEnforcer := r.sageEnforcer
+	oldRuntimePlugins := r.runtimePlugins
 	r.cfg = merged
 	r.adapters = components.adapters
 	r.fallback = components.fallback
@@ -335,27 +295,15 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 	r.fieldScrubber = components.fieldScrubber
 	r.identityInjector = components.identityInjector
 	r.sidecarPipeline = components.sidecarPipeline
-	r.sageDomains = components.sageDomains
-	r.sageEnforcer = components.sageEnforcer
+	r.runtimePlugins = components.runtimePlugins
 	r.mu.Unlock()
 	if oldPoolManager != nil {
 		oldPoolManager.Close()
 	}
-	if oldSAGEEnforcer != nil && !sameSAGEEnforcer(oldSAGEEnforcer, components.sageEnforcer) {
-		_ = oldSAGEEnforcer.Close()
+	if oldRuntimePlugins != nil && oldRuntimePlugins != components.runtimePlugins {
+		_ = oldRuntimePlugins.Close()
 	}
 	return nil
-}
-
-func sameSAGEEnforcer(left, right sagedomain.Enforcer) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	leftValue, rightValue := reflect.ValueOf(left), reflect.ValueOf(right)
-	if leftValue.Type() != rightValue.Type() || !leftValue.Type().Comparable() {
-		return false
-	}
-	return leftValue.Interface() == rightValue.Interface()
 }
 
 func changedUpstreamApps(previous, next *upstream.UpstreamConfig) []string {
@@ -393,13 +341,13 @@ func (r *defaultRuntime) Close() error {
 	}
 	r.closed = true
 	poolManager := r.poolManager
-	sageEnforcer := r.sageEnforcer
+	runtimePlugins := r.runtimePlugins
 	r.mu.Unlock()
 	if poolManager != nil {
 		poolManager.Close()
 	}
-	if sageEnforcer != nil {
-		return sageEnforcer.Close()
+	if runtimePlugins != nil {
+		return runtimePlugins.Close()
 	}
 	return nil
 }
@@ -425,17 +373,14 @@ func mergeRuntimeConfig(current, update RuntimeConfig) RuntimeConfig {
 	if update.Sidecars != nil {
 		merged.Sidecars = clonedUpdate.Sidecars
 	}
-	if update.SAGEDomains != nil {
-		merged.SAGEDomains = clonedUpdate.SAGEDomains
-	}
-	if update.SAGEEnforcer != nil {
-		merged.SAGEEnforcer = update.SAGEEnforcer
+	if update.RuntimePlugins != nil {
+		merged.RuntimePlugins = clonedUpdate.RuntimePlugins
 	}
 	return merged
 }
 
 func cloneRuntimeConfig(cfg RuntimeConfig) RuntimeConfig {
-	cloned := RuntimeConfig{SAGEEnforcer: cfg.SAGEEnforcer}
+	cloned := RuntimeConfig{}
 	if cfg.Upstream != nil {
 		value := upstream.UpstreamConfig{Apps: make([]upstream.AppConfig, len(cfg.Upstream.Apps))}
 		for i, app := range cfg.Upstream.Apps {
@@ -481,21 +426,21 @@ func cloneRuntimeConfig(cfg RuntimeConfig) RuntimeConfig {
 		value.Sidecars = append([]sidecar.Spec(nil), cfg.Sidecars.Sidecars...)
 		cloned.Sidecars = &value
 	}
-	if cfg.SAGEDomains != nil {
-		value := *cfg.SAGEDomains
-		value.Domains = make([]sagedomain.DomainSpec, len(cfg.SAGEDomains.Domains))
-		for index, domain := range cfg.SAGEDomains.Domains {
-			value.Domains[index] = domain
-			value.Domains[index].Invocations = make([]sagedomain.InvocationSpec, len(domain.Invocations))
-			for invocationIndex, invocation := range domain.Invocations {
-				value.Domains[index].Invocations[invocationIndex] = invocation
-				value.Domains[index].Invocations[invocationIndex].Params = make(map[string]string, len(invocation.Params))
-				for key, selector := range invocation.Params {
-					value.Domains[index].Invocations[invocationIndex].Params[key] = selector
+	if cfg.RuntimePlugins != nil {
+		value := *cfg.RuntimePlugins
+		value.Plugins = make([]runtimeplugin.Spec, len(cfg.RuntimePlugins.Plugins))
+		for index, plugin := range cfg.RuntimePlugins.Plugins {
+			value.Plugins[index] = plugin
+			value.Plugins[index].Operations = make([]runtimeplugin.OperationSpec, len(plugin.Operations))
+			for operationIndex, operation := range plugin.Operations {
+				value.Plugins[index].Operations[operationIndex] = operation
+				value.Plugins[index].Operations[operationIndex].Params = make(map[string]string, len(operation.Params))
+				for key, selector := range operation.Params {
+					value.Plugins[index].Operations[operationIndex].Params[key] = selector
 				}
 			}
 		}
-		cloned.SAGEDomains = &value
+		cloned.RuntimePlugins = &value
 	}
 	return cloned
 }

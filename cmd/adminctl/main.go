@@ -490,16 +490,14 @@ func cmdRuntimeStatus(args []string) {
 		fmt.Printf("  - %-20s type=%-8s stage=%-13s enabled=%-5t fail_closed=%-5t endpoint=%s timeout=%dms\n",
 			item.Name, item.Type, item.Stage, item.Enabled, item.FailClosed, item.Endpoint, item.TimeoutMs)
 	}
-	fmt.Println("SAGE domains:")
-	if len(resp.SageDomains) == 0 {
+	fmt.Println("Runtime plugins:")
+	if len(resp.RuntimePlugins) == 0 {
 		fmt.Println("  (none)")
 	}
-	for _, item := range resp.SageDomains {
-		fmt.Printf("  - %-24s state=%-10s app=%-12s scope=%-24s version=%s\n",
-			item.Id, item.State, item.AppId, item.PathPrefix, item.DomainVersion)
-		if item.Reason != "" {
-			fmt.Printf("    reason: %s\n", item.Reason)
-		}
+	for _, item := range resp.RuntimePlugins {
+		fmt.Printf("  - %-20s sidecar=%-16s kind=%-12s ready=%-5t generation=%-16s app=%-12s scope=%s commit=%s\n",
+			item.Name, item.Sidecar, item.Kind, item.Ready, item.Generation, item.ScopeAppId, item.ScopePathPrefix, item.CommitMode)
+		fmt.Printf("    endpoint=%s config_sha256=%s\n", item.Endpoint, item.ConfigSha256)
 	}
 }
 

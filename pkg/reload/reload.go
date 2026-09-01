@@ -67,10 +67,20 @@ type moduleEntry struct {
 //   - 配置版本号跟踪（为分布式扩展预留）
 //   - 原子性：单模块失败不影响其他模块
 type GlobalReloader struct {
-	mu       sync.RWMutex
-	modules  map[string]*moduleEntry
+	// mu only protects the registry. A reload callback must never execute while
+	// this lock is held: callbacks can be slow and may themselves register
+	// auxiliary modules.
+	mu          sync.RWMutex
+	modules     map[string]*moduleEntry
+	moduleOrder []string
+
+	// reloadMu serializes reload transactions, but deliberately does not block
+	// Register. Each transaction operates on a point-in-time registry snapshot.
+	// This keeps full reload order deterministic and prevents two reloads from
+	// interleaving side effects across dependent modules.
+	reloadMu sync.Mutex
 	version  atomic.Int64
-	lastLoad int64 // UnixMilli
+	lastLoad atomic.Int64 // UnixMilli
 	cfgPath  string
 }
 
@@ -86,25 +96,30 @@ func NewGlobalReloader(cfgPath string) *GlobalReloader {
 func (g *GlobalReloader) Register(name string, fn ReloadFunc) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if _, exists := g.modules[name]; !exists {
+		g.moduleOrder = append(g.moduleOrder, name)
+	}
 	g.modules[name] = &moduleEntry{name: name, fn: fn}
 }
 
 // ReloadModule 重载单个模块
 type ModuleConfig struct {
 	Name string      // 模块名
-		Cfg  interface{} // 该模块的新配置
+	Cfg  interface{} // 该模块的新配置
 }
 
 // ReloadModules 按指定顺序重载多个模块
 // 返回每个模块的重载结果
 func (g *GlobalReloader) ReloadModules(configs []ModuleConfig) *ReloadReport {
 	start := time.Now()
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
 
 	results := make([]ReloadResult, 0, len(configs))
 	allOK := true
 
-	for _, mc := range configs {
-		result := g.reloadSingle(mc.Name, mc.Cfg)
+	for _, requested := range g.snapshotRequested(configs) {
+		result := requested.result()
 		results = append(results, result)
 		if !result.Success {
 			allOK = false
@@ -112,11 +127,12 @@ func (g *GlobalReloader) ReloadModules(configs []ModuleConfig) *ReloadReport {
 	}
 
 	newVersion := g.version.Add(1)
-	g.lastLoad = time.Now().UnixMilli()
+	timestamp := time.Now().UnixMilli()
+	g.lastLoad.Store(timestamp)
 
 	return &ReloadReport{
 		Version:   newVersion,
-		Timestamp: g.lastLoad,
+		Timestamp: timestamp,
 		Results:   results,
 		AllOK:     allOK,
 		Took:      time.Since(start).String(),
@@ -127,33 +143,31 @@ func (g *GlobalReloader) ReloadModules(configs []ModuleConfig) *ReloadReport {
 // 这是主要的热加载入口
 func (g *GlobalReloader) ReloadAll() (*ReloadReport, error) {
 	start := time.Now()
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
 
-	results := make([]ReloadResult, 0, len(g.modules))
+	entries := g.snapshotModules()
+	results := make([]ReloadResult, 0, len(entries))
 	allOK := true
 
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	for name, entry := range g.modules {
-		t0 := time.Now()
-		err := entry.fn(nil) // nil 表示从默认源重载
-		results = append(results, ReloadResult{
-			Module:  name,
-			Success: err == nil,
-			Error:   errStr(err),
-			Took:    time.Since(t0).String(),
-		})
-		if err != nil {
+	// Registration order is the explicit full-reload order. A module that is
+	// re-registered keeps its original position. Modules with dependencies must
+	// therefore be registered after the modules they depend on.
+	for _, entry := range entries {
+		result := callReload(entry.name, entry.fn, nil) // nil: default source
+		results = append(results, result)
+		if !result.Success {
 			allOK = false
 		}
 	}
 
 	newVersion := g.version.Add(1)
-	g.lastLoad = time.Now().UnixMilli()
+	timestamp := time.Now().UnixMilli()
+	g.lastLoad.Store(timestamp)
 
 	return &ReloadReport{
 		Version:   newVersion,
-		Timestamp: g.lastLoad,
+		Timestamp: timestamp,
 		Results:   results,
 		AllOK:     allOK,
 		Took:      time.Since(start).String(),
@@ -167,7 +181,7 @@ func (g *GlobalReloader) Version() int64 {
 
 // LastReload 返回上次重载时间（UnixMilli），0 表示从未重载
 func (g *GlobalReloader) LastReload() int64 {
-	return g.lastLoad
+	return g.lastLoad.Load()
 }
 
 // CfgPath 返回配置文件路径
@@ -175,30 +189,76 @@ func (g *GlobalReloader) CfgPath() string {
 	return g.cfgPath
 }
 
-// reloadSingle 执行单模块重载
-func (g *GlobalReloader) reloadSingle(name string, cfg interface{}) ReloadResult {
-	t0 := time.Now()
+type requestedModule struct {
+	name  string
+	cfg   interface{}
+	entry *moduleEntry
+}
 
-	g.mu.RLock()
-	entry, ok := g.modules[name]
-	g.mu.RUnlock()
-
-	if !ok {
+func (r requestedModule) result() ReloadResult {
+	if r.entry == nil {
 		return ReloadResult{
-			Module:  name,
+			Module:  r.name,
 			Success: false,
-			Error:   fmt.Sprintf("module %q not registered", name),
-			Took:    time.Since(t0).String(),
+			Error:   fmt.Sprintf("module %q not registered", r.name),
+			Took:    "0s",
 		}
 	}
+	return callReload(r.name, r.entry.fn, r.cfg)
+}
 
-	err := entry.fn(cfg)
-	return ReloadResult{
-		Module:  name,
-		Success: err == nil,
-		Error:   errStr(err),
-		Took:    time.Since(t0).String(),
+// snapshotRequested resolves every requested module under one registry read
+// lock. A ReloadModules transaction therefore uses one consistent registry
+// view even if Register runs while an earlier callback is still executing.
+func (g *GlobalReloader) snapshotRequested(configs []ModuleConfig) []requestedModule {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	requested := make([]requestedModule, 0, len(configs))
+	for _, cfg := range configs {
+		requested = append(requested, requestedModule{
+			name:  cfg.Name,
+			cfg:   cfg.Cfg,
+			entry: g.modules[cfg.Name],
+		})
 	}
+	return requested
+}
+
+// snapshotModules captures registered callbacks in their deterministic
+// registration order. The snapshot lets callbacks run without holding mu, so
+// a slow callback never delays Register or a point lookup by ReloadModules.
+func (g *GlobalReloader) snapshotModules() []*moduleEntry {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	entries := make([]*moduleEntry, 0, len(g.moduleOrder))
+	for _, name := range g.moduleOrder {
+		if entry, ok := g.modules[name]; ok {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+// callReload contains a plugin/module panic at the process boundary. A panic
+// is reported as a failed module reload, allowing the remaining independent
+// modules to continue through the same reload transaction.
+func callReload(name string, fn ReloadFunc, cfg interface{}) (result ReloadResult) {
+	start := time.Now()
+	result.Module = name
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result.Success = false
+			result.Error = fmt.Sprintf("reload panic: %v", recovered)
+		}
+		result.Took = time.Since(start).String()
+	}()
+
+	err := fn(cfg)
+	result.Success = err == nil
+	result.Error = errStr(err)
+	return result
 }
 
 func errStr(err error) string {

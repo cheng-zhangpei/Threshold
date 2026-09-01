@@ -5,21 +5,21 @@ import (
 	"Threshold/server/security/authz"
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
-	"Threshold/server/security/sagedomain"
+	"Threshold/server/security/runtimeplugin"
 	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
 )
 
 // SecurityRuntimeConfig security runtime 完整配置
 type SecurityRuntimeConfig struct {
-	Enabled     bool                       `yaml:"enabled"`
-	Upstream    upstream.UpstreamConfig    `yaml:"upstream"`
-	PoolManager upstream.PoolManagerConfig `yaml:"pool_manager"`
-	Identity    IdentityConfig             `yaml:"identity"`
-	CrossApp    CrossAppConfig             `yaml:"cross_app"`
-	FieldFilter []FieldFilterConfig        `yaml:"field_filter"`
-	Sidecars    sidecar.Config             `yaml:"sidecar_pipeline"`
-	SAGEDomains sagedomain.Config          `yaml:"sage_domains"`
+	Enabled        bool                       `yaml:"enabled"`
+	Upstream       upstream.UpstreamConfig    `yaml:"upstream"`
+	PoolManager    upstream.PoolManagerConfig `yaml:"pool_manager"`
+	Identity       IdentityConfig             `yaml:"identity"`
+	CrossApp       CrossAppConfig             `yaml:"cross_app"`
+	FieldFilter    []FieldFilterConfig        `yaml:"field_filter"`
+	Sidecars       sidecar.Config             `yaml:"sidecar_pipeline"`
+	RuntimePlugins runtimeplugin.Config       `yaml:"runtime_plugins"`
 }
 
 type IdentityConfig struct {
@@ -61,8 +61,8 @@ func (c *SecurityRuntimeConfig) ToSecurityRuntimeConfig() security.RuntimeConfig
 		Filter: &filter.FilterConfig{
 			Apps: c.toFilterApps(),
 		},
-		Sidecars:    &c.Sidecars,
-		SAGEDomains: &c.SAGEDomains,
+		Sidecars:       &c.Sidecars,
+		RuntimePlugins: &c.RuntimePlugins,
 	}
 }
 

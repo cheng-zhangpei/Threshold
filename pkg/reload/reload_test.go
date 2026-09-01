@@ -241,6 +241,98 @@ func TestReloadAll_Empty(t *testing.T) {
 	}
 }
 
+func TestReloadAll_UsesRegistrationOrder(t *testing.T) {
+	gr := NewGlobalReloader("")
+	var (
+		mu    sync.Mutex
+		order []string
+	)
+	register := func(name string) {
+		gr.Register(name, func(interface{}) error {
+			mu.Lock()
+			order = append(order, name)
+			mu.Unlock()
+			return nil
+		})
+	}
+
+	register("router")
+	register("security-runtime")
+	register("listener")
+	// Re-registering updates the callback but must not make reload ordering
+	// depend on when a module is refreshed.
+	register("router")
+
+	report, err := gr.ReloadAll()
+	if err != nil || !report.AllOK {
+		t.Fatalf("ReloadAll failed: report=%+v err=%v", report, err)
+	}
+	if got, want := fmt.Sprint(order), "[router security-runtime listener]"; got != want {
+		t.Fatalf("reload order = %s, want %s", got, want)
+	}
+}
+
+func TestReloadAll_RecoversPanicAndContinues(t *testing.T) {
+	gr := NewGlobalReloader("")
+	gr.Register("panic", func(interface{}) error { panic("bad reload") })
+	called := atomic.Bool{}
+	gr.Register("healthy", func(interface{}) error {
+		called.Store(true)
+		return nil
+	})
+
+	report, err := gr.ReloadAll()
+	if err != nil {
+		t.Fatalf("ReloadAll returned unexpected error: %v", err)
+	}
+	if report.AllOK || report.Results[0].Success || report.Results[0].Error == "" {
+		t.Fatalf("panic result not reported correctly: %+v", report.Results[0])
+	}
+	if !called.Load() || !report.Results[1].Success {
+		t.Fatalf("reload did not continue after panic: %+v", report.Results)
+	}
+}
+
+func TestSlowReloadDoesNotBlockRegister(t *testing.T) {
+	gr := NewGlobalReloader("")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	gr.Register("slow", func(interface{}) error {
+		close(started)
+		<-release
+		return nil
+	})
+
+	doneReload := make(chan struct{})
+	go func() {
+		defer close(doneReload)
+		_, _ = gr.ReloadAll()
+	}()
+	<-started
+
+	doneRegister := make(chan struct{})
+	go func() {
+		gr.Register("added-during-reload", func(interface{}) error { return nil })
+		close(doneRegister)
+	}()
+
+	select {
+	case <-doneRegister:
+		// The registry lock is not held while the slow callback runs.
+	case <-time.After(time.Second):
+		t.Fatal("Register was blocked by a slow reload callback")
+	}
+	close(release)
+	<-doneReload
+
+	// The in-flight ReloadAll uses its initial snapshot; the new module is
+	// available to the next transaction.
+	report, err := gr.ReloadAll()
+	if err != nil || len(report.Results) != 2 {
+		t.Fatalf("newly registered module missing from next reload: report=%+v err=%v", report, err)
+	}
+}
+
 // ============================================================
 // 并发安全测试
 // ============================================================
@@ -318,6 +410,33 @@ func TestLastReload(t *testing.T) {
 	lastReload := gr.LastReload()
 	if lastReload < before || lastReload > after {
 		t.Fatalf("LastReload %d not in range [%d, %d]", lastReload, before, after)
+	}
+}
+
+func TestLastReloadConcurrentWithReload(t *testing.T) {
+	gr := NewGlobalReloader("")
+	gr.Register("mod1", func(interface{}) error { return nil })
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = gr.LastReload()
+			}
+		}()
+	}
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gr.ReloadModules([]ModuleConfig{{Name: "mod1"}})
+		}()
+	}
+	wg.Wait()
+	if gr.LastReload() == 0 {
+		t.Fatal("LastReload was not published")
 	}
 }
 

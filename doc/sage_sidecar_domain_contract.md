@@ -1,8 +1,14 @@
-# SAGE Sidecar Domain Contract
+# SAGE Sidecar Domain Contract（兼容说明）
 
-> Status: architecture agreed; the binding/resolution layer is implemented.
-> Sidecar gRPC execution is deliberately not yet enabled in the forwarding
-> path.
+> 当前状态：本文后续章节保留旧 `sage_domains` 设计背景，新的生产接入应以 `pkg/proto/runtime_plugin.proto` 和 `doc/security_runtime_external_plugin.md` 为准。旧 `sage_domains` 与通用 `runtime_plugins` 不能在同一个 Runtime generation 同时启用。
+
+　　SAGE 已不再作为 Threshold 主进程必须了解的固定 Runtime 类型。当前实现通过独立的 `sage-runtime-plugin-adapter` 将 SAGE 原生 gRPC 服务转换为通用 RuntimePlugin v1：北向接收 Configure、Decide、Commit 和 Abort，南向调用 SAGE 的 LoadDomain、Decide、Commit 和 Abort。Threshold 只配置作用域、操作映射、generation 和 manifest 文件，不复制 SAGE 的标签、动作与流定义。
+
+　　适配器要求 manifest 的 domain version 与 Threshold generation 一致，LoadDomain 返回 VERIFIED 后才发布 Ready。由于当前 SAGE 以 domain ID 为状态键，同一 domain ID 的不同 generation 不能在旧实例仍服务时原地覆盖；升级时必须使用新的 domain ID，或滚动部署新的 SAGE/Adapter。完整现行契约、安全语义、测试证据及 review 路径见 `doc/security_runtime_external_plugin.md`。
+
+> Status: legacy binding is retained for compatibility. New SAGE execution is
+> enabled through RuntimePlugin v1 and a `type: runtime_plugin` Sidecar; this
+> document's `sage_domains` examples are not the preferred production path.
 
 ## 1. Goal and boundary
 
@@ -57,9 +63,11 @@ is only a degenerate case, not the design unit.
 
 ## 3. Proposed configuration shape
 
-The existing `sidecar_pipeline` registers a sidecar process. The following
-block will later live beside it under `security_runtime`; it binds trusted
-Threshold scopes to registered SAGE sidecars.
+The existing `sidecar_pipeline` registers the deployment unit. The following
+legacy block shows the former `sage_domains` binding shape; current production
+configuration should use `runtime_plugins` and bind the SAGE plugin to a
+transactional `runtime_plugin` Sidecar as documented in
+`doc/security_runtime_external_plugin.md`.
 
 ```yaml
 security_runtime:
@@ -67,9 +75,10 @@ security_runtime:
     enabled: true
     fail_closed: true
     sidecars:
-      - name: sage
-        type: grpc
-        endpoint: 127.0.0.1:50061
+      - name: sage-runtime
+        type: runtime_plugin
+        endpoint: 127.0.0.1:50062
+        transport: insecure
         stage: transactional
         enabled: true
         timeout_ms: 50

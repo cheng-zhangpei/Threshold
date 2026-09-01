@@ -4,7 +4,6 @@ import (
 	"Threshold/server/security/authz"
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
-	"Threshold/server/security/sagedomain"
 	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
 	"fmt"
@@ -114,71 +113,6 @@ func TestRuntimeReloadPublishesSidecarPipelineAtomically(t *testing.T) {
 	}
 	if got := rt.(SidecarAware).Sidecars(); len(got) != 1 || got[0].Name != "sage" {
 		t.Fatalf("reloaded sidecars = %#v", got)
-	}
-}
-
-func TestTopologyReloadMarksExistingSAGEDomainStale(t *testing.T) {
-	sidecars := &sidecar.Config{Enabled: true, Sidecars: []sidecar.Spec{{
-		Name: "sage", Type: "grpc", Endpoint: "127.0.0.1:50061", Stage: sidecar.StageTransactional, Enabled: true,
-	}}}
-	domains := &sagedomain.Config{Enabled: true, Domains: []sagedomain.DomainSpec{{
-		ID: "support", Enabled: true, Sidecar: "sage", Manifest: "support.yaml", DomainVersion: "v1",
-		Scope:       sagedomain.ScopeSpec{AppID: "support", PathPrefix: "/v1/support"},
-		Invocations: []sagedomain.InvocationSpec{{Method: "POST", Path: "/v1/support/send", Agent: "ops", Tool: "send"}},
-	}}}
-	rt, err := NewRuntime(RuntimeConfig{
-		Upstream: &upstream.UpstreamConfig{Apps: []upstream.AppConfig{{
-			ID: "support", Domains: []string{"support.example"}, Backends: []string{"127.0.0.1:18080"},
-		}}}, Authz: &authz.AuthzConfig{DefaultPolicy: "deny"}, Sidecars: sidecars, SAGEDomains: domains,
-		SAGEEnforcer: &fakeSAGEEnforcer{allowed: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := rt.(SAGEDomainAware).SAGEDomains(); len(got) != 1 || got[0].State != sagedomain.StateReady {
-		t.Fatalf("initial domains = %#v", got)
-	}
-	err = rt.Reload(RuntimeConfig{Upstream: &upstream.UpstreamConfig{Apps: []upstream.AppConfig{{
-		ID: "support", Domains: []string{"support.example"}, Backends: []string{"127.0.0.1:18081"},
-	}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := rt.(SAGEDomainAware).SAGEDomains()
-	if len(got) != 1 || got[0].State != sagedomain.StateStale {
-		t.Fatalf("domains after topology-only reload = %#v", got)
-	}
-}
-
-func TestAtomicTopologyAndSAGEDomainReloadKeepsDomainActive(t *testing.T) {
-	sidecars := &sidecar.Config{Enabled: true, Sidecars: []sidecar.Spec{{
-		Name: "sage", Type: "grpc", Endpoint: "127.0.0.1:50061", Stage: sidecar.StageTransactional, Enabled: true,
-	}}}
-	domain := func(version string) *sagedomain.Config {
-		return &sagedomain.Config{Enabled: true, Domains: []sagedomain.DomainSpec{{
-			ID: "support", Enabled: true, Sidecar: "sage", Manifest: "support.yaml", DomainVersion: version,
-			Scope:       sagedomain.ScopeSpec{AppID: "support", PathPrefix: "/v1/support"},
-			Invocations: []sagedomain.InvocationSpec{{Method: "POST", Path: "/v1/support/send", Agent: "ops", Tool: "send"}},
-		}}}
-	}
-	rt, err := NewRuntime(RuntimeConfig{
-		Upstream: &upstream.UpstreamConfig{Apps: []upstream.AppConfig{{ID: "support", Domains: []string{"support.example"}, Backends: []string{"127.0.0.1:18080"}}}},
-		Authz:    &authz.AuthzConfig{DefaultPolicy: "deny"}, Sidecars: sidecars, SAGEDomains: domain("v1"),
-		SAGEEnforcer: &fakeSAGEEnforcer{allowed: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = rt.Reload(RuntimeConfig{
-		Upstream:    &upstream.UpstreamConfig{Apps: []upstream.AppConfig{{ID: "support", Domains: []string{"support.example"}, Backends: []string{"127.0.0.1:18081"}}}},
-		SAGEDomains: domain("v2"), SAGEEnforcer: &fakeSAGEEnforcer{allowed: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := rt.(SAGEDomainAware).SAGEDomains()
-	if len(got) != 1 || got[0].State != sagedomain.StateReady || got[0].DomainVersion != "v2" {
-		t.Fatalf("domains after atomic reload = %#v", got)
 	}
 }
 
