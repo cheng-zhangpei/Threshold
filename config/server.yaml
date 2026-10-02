@@ -19,6 +19,14 @@ grpc:
   # 容量越大，突发容忍度越高，但会消耗更多内存
   bucket_size: 2000
 
+  # Mode1/Mode2 客户端身份认证。gRPC 本身使用单向 TLS，客户端通过绑定
+  # UUID、目标地址、时间戳和随机 nonce 的 HMAC 证明持有共享密钥。
+  dynamic_key:
+    enabled: false
+    rotation_seconds: 60
+    tolerance_buckets: 1
+    master_secret_env: "THRESHOLD_MASTER_SECRET"
+
 # ============================================================
 # 路由器配置（核心路由组件）
 # 职责: 根据请求的 Method+Path 判定静态风险等级 (L0-L3)
@@ -110,12 +118,33 @@ portrait:
   # 是否启用用户画像功能
   # 关闭后决策引擎将无法获取历史行为数据，建议开启
   enable: true
-  # 画像数据持久化存储路径
+  # legacy 为固定规则链；v2 为“硬规则过滤 + 加权风险评分 + 置信度/代价决策”启发式引擎
+  engine: "v2"
+  # 异步画像事件队列；队列耗尽时对应用户/设备进入 fail-closed 姿态
+  queue_size: 4096
+  # 兼容字段；当前画像与指纹共享 fingerprint.db_path，不单独打开本文件。
   db_path: "./data/portrait.db"
   # 每个用户保留的历史连接记录数
   # 决策引擎会读取最近 N 条记录进行行为分析
   # 值越大分析的样本越多，但存储开销也越大
   history_limit: 10
+  # 同一用户/设备/Target 的跨连接观察窗口；阈值应按实际业务校准。
+  window_seconds: 60
+  block_ttl_seconds: 900
+  max_subjects: 10000
+  max_window_events: 4096
+  algorithm:
+    # 0 显式关闭对应硬规则；兼容原有三次删除、五次登录失败策略。
+    delete_threshold: 3
+    login_failure_threshold: 5
+    decision:
+      audit_threshold: 0.3
+      alert_threshold: 0.6
+      block_threshold: 0.8
+      false_positive_cost: 1
+      false_negative_cost: 10
+      min_data_points: 3
+      full_confidence_at: 50
 # ============================================================
 # 输出缓冲区配置
 # 职责: 暂存通过安全校验的请求，供下游 OpenStack 拉取

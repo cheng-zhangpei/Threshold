@@ -25,8 +25,11 @@ type FactorFunc func(input *EvaluateInput) RiskFactor
 // 因子 1: 非工作时间操作 (0:00-6:00)
 // ============================================================
 func OffHoursFactor(input *EvaluateInput) RiskFactor {
-	f := RiskFactor{Name: "off_hours", Weight: 0.15}
-	now := time.Now()
+	f := RiskFactor{Name: "off_hours", Weight: 0.15, Available: true}
+	now := observationTime(input.Ctx)
+	if now.IsZero() {
+		now = time.Now()
+	}
 	if now.Hour() >= 0 && now.Hour() < 6 {
 		f.Score = 0.7
 		f.Triggered = true
@@ -43,9 +46,9 @@ func OffHoursFactor(input *EvaluateInput) RiskFactor {
 // 因子 2: 写操作比例过高
 // ============================================================
 func WriteRatioFactor(input *EvaluateInput) RiskFactor {
-	f := RiskFactor{Name: "write_ratio", Weight: 0.15}
+	f := RiskFactor{Name: "write_ratio", Weight: 0.15, Available: len(input.Ctx.EventsSnapshot()) > 0}
 	ratio := input.Ctx.WriteRatio()
-	if len(input.Ctx.Events) == 0 {
+	if len(input.Ctx.EventsSnapshot()) == 0 {
 		f.Detail = "no events yet"
 		return f
 	}
@@ -82,10 +85,10 @@ func WriteRatioFactor(input *EvaluateInput) RiskFactor {
 // 因子 3: 批量删除
 // ============================================================
 func BulkDeleteFactor(input *EvaluateInput) RiskFactor {
-	f := RiskFactor{Name: "bulk_delete", Weight: 0.20}
+	f := RiskFactor{Name: "bulk_delete", Weight: 0.20, Available: len(input.Ctx.EventsSnapshot()) > 0}
 	deleteCount := 0
-	for _, e := range input.Ctx.Events {
-		if strings.Contains(e.OpType, "delete") || strings.Contains(e.OpType, "DELETE") {
+	for _, e := range input.Ctx.EventsSnapshot() {
+		if isDeleteEvent(e.OpType) {
 			deleteCount++
 		}
 	}
@@ -110,9 +113,14 @@ func BulkDeleteFactor(input *EvaluateInput) RiskFactor {
 func BruteForceFactor(input *EvaluateInput) RiskFactor {
 	f := RiskFactor{Name: "brute_force", Weight: 0.25}
 	failCount := 0
-	for _, e := range input.Ctx.Events {
-		if strings.Contains(e.OpType, "login_failed") {
+	for _, e := range input.Ctx.EventsSnapshot() {
+		if e.OpType == "login_failed" {
+			f.Available = true
 			failCount++
+		}
+		if e.OpType == "login_succeeded" {
+			f.Available = true
+			failCount = 0
 		}
 	}
 
@@ -136,12 +144,19 @@ func BruteForceFactor(input *EvaluateInput) RiskFactor {
 // ============================================================
 func FrequencyAnomalyFactor(input *EvaluateInput) RiskFactor {
 	f := RiskFactor{Name: "frequency_anomaly", Weight: 0.10}
+	events := input.Ctx.EventsSnapshot()
+	currentHour := observationTime(input.Ctx).Hour()
+	if input.Ctx.ConnectedAt.IsZero() {
+		currentHour = time.Now().Hour()
+	}
+	baseline := input.Baseline.GetBaseline(input.Ctx.DeviceUUID)
+	f.Available = baseline != nil && baseline.TotalConnections >= 3
 
 	anomalies, score := input.Baseline.DetectAnomalies(
 		input.Ctx.DeviceUUID,
-		time.Now().Hour(),
-		float64(len(input.Ctx.Events)),
-		input.Ctx.WriteRatio(),
+		currentHour,
+		float64(len(events)),
+		0, // 写比例单独由 write_ratio 计权，避免重复风险证据
 	)
 
 	if len(anomalies) > 0 {
@@ -159,7 +174,7 @@ func FrequencyAnomalyFactor(input *EvaluateInput) RiskFactor {
 // 因子 6: 设备信任度
 // ============================================================
 func DeviceTrustFactor(input *EvaluateInput) RiskFactor {
-	f := RiskFactor{Name: "device_trust", Weight: 0.10}
+	f := RiskFactor{Name: "device_trust", Weight: 0.10, Available: true}
 	profile := input.Profile
 
 	if profile == nil || profile.TotalConnections == 0 {
@@ -205,6 +220,7 @@ func HistoryViolationFactor(input *EvaluateInput) RiskFactor {
 	}
 
 	if profile.TotalConnections > 0 {
+		f.Available = true
 		violationRate := float64(profile.AlertCount) / float64(profile.TotalConnections)
 		if violationRate > 0.5 {
 			f.Score = 0.9
@@ -233,4 +249,19 @@ func AllFactors() []FactorFunc {
 		DeviceTrustFactor,
 		HistoryViolationFactor,
 	}
+}
+
+// observationTime uses the latest trusted observation instead of the opening
+// time of a long-lived connection.
+func observationTime(ctx *types.ConnectionContext) time.Time {
+	events := ctx.EventsSnapshot()
+	if len(events) > 0 && !events[len(events)-1].Timestamp.IsZero() {
+		return events[len(events)-1].Timestamp
+	}
+	return ctx.ConnectedAt
+}
+
+func isDeleteEvent(op string) bool {
+	fields := strings.Fields(strings.ToLower(op))
+	return len(fields) > 0 && (fields[0] == "delete" || strings.HasSuffix(fields[0], ".delete"))
 }

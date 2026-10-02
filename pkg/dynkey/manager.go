@@ -1,13 +1,37 @@
 package dynkey
 
 import (
+	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"sync"
 	"time"
 )
+
+const (
+	// ConnectionAuthVersion identifies the canonical Mode1/Mode2 connection
+	// proof format. Increment it only when the signed transcript changes.
+	ConnectionAuthVersion uint32 = 1
+	ConnectionAuthMode           = "dynamic_key"
+	NonceSize                    = 32
+)
+
+// ConnectionFacts are the immutable facts authenticated before a gRPC data
+// plane connection is admitted. TargetAddr is deliberately included: a proof
+// issued for one upstream cannot be replayed to request another upstream.
+type ConnectionFacts struct {
+	UserID     string
+	DeviceUUID string
+	IP         string
+	OSType     string
+	Timestamp  int64
+	Protocol   string
+	TargetAddr string
+}
 
 // Config 动态密钥配置
 type Config struct {
@@ -106,31 +130,84 @@ func (m *Manager) CurrentBucket() int64 {
 // 检查当前桶和前后 tolerance 个桶的 session_key，
 // 同时验证 nonce 防重放
 func (m *Manager) Verify(deviceUUID string, nonce []byte, token []byte) bool {
-	if len(token) != 32 {
+	if len(nonce) == 0 || len(token) != sha256.Size {
 		return false
 	}
-
-	// 防重放：原子性检查并添加 nonce
-	if !m.nonceCache.CheckAndAdd(nonce) {
+	if !m.verifyMAC(deviceUUID, nonce, token) {
 		return false
 	}
+	// Consume the nonce only after authenticating it. An unauthenticated caller
+	// must not be able to poison the replay cache with a guessed nonce.
+	return m.nonceCache.CheckAndAdd(nonce)
+}
 
+// SignConnection creates a fresh proof for a Mode1/Mode2 ConnectionInit.
+// TLS protects the proof in transit; the HMAC supplies client authentication.
+func (m *Manager) SignConnection(facts ConnectionFacts) (nonce, token []byte, err error) {
+	nonce = make([]byte, NonceSize)
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, nil, fmt.Errorf("dynkey: generate nonce: %w", err)
+	}
+	key := m.DeriveKey(facts.DeviceUUID, m.CurrentBucket())
+	mac := hmac.New(sha256.New, key)
+	mac.Write(connectionTranscript(facts, nonce))
+	return nonce, mac.Sum(nil), nil
+}
+
+// VerifyConnection verifies freshness, transcript integrity and one-time nonce
+// use. It accepts adjacent buckets according to the configured clock-skew
+// tolerance, but never accepts an arbitrarily old signed timestamp.
+func (m *Manager) VerifyConnection(facts ConnectionFacts, nonce, token []byte) bool {
+	if len(nonce) != NonceSize || len(token) != sha256.Size || !m.timestampFresh(facts.Timestamp) {
+		return false
+	}
+	if !m.verifyMAC(facts.DeviceUUID, connectionTranscript(facts, nonce), token) {
+		return false
+	}
+	return m.nonceCache.CheckAndAdd(nonce)
+}
+
+func (m *Manager) timestampFresh(timestampMillis int64) bool {
+	if timestampMillis <= 0 {
+		return false
+	}
+	m.mu.RLock()
+	window := time.Duration(m.rotationSec*(m.tolerance+1)) * time.Second
+	m.mu.RUnlock()
+	delta := time.Since(time.UnixMilli(timestampMillis))
+	return delta <= window && delta >= -window
+}
+
+func (m *Manager) verifyMAC(deviceUUID string, message, token []byte) bool {
 	m.mu.RLock()
 	rotationSec := m.rotationSec
 	tolerance := m.tolerance
 	current := time.Now().Unix() / int64(rotationSec)
+	m.mu.RUnlock()
 	for i := -int64(tolerance); i <= int64(tolerance); i++ {
 		key := m.DeriveKey(deviceUUID, current+i)
 		expected := hmac.New(sha256.New, key)
-		expected.Write(nonce)
+		expected.Write(message)
 		if hmac.Equal(expected.Sum(nil), token) {
-			m.mu.RUnlock()
 			return true
 		}
 	}
-	m.mu.RUnlock()
-
 	return false
+}
+
+// connectionTranscript is length-prefixed rather than delimiter-separated so
+// values containing ':' or newlines cannot create ambiguous signed messages.
+func connectionTranscript(facts ConnectionFacts, nonce []byte) []byte {
+	var out bytes.Buffer
+	out.WriteString("threshold/mode12/connection/v1")
+	for _, value := range []string{facts.UserID, facts.DeviceUUID, facts.IP, facts.OSType, facts.Protocol, facts.TargetAddr} {
+		_ = binary.Write(&out, binary.BigEndian, uint32(len(value)))
+		out.WriteString(value)
+	}
+	_ = binary.Write(&out, binary.BigEndian, facts.Timestamp)
+	_ = binary.Write(&out, binary.BigEndian, uint32(len(nonce)))
+	out.Write(nonce)
+	return out.Bytes()
 }
 
 // RotationSeconds 返回轮换周期

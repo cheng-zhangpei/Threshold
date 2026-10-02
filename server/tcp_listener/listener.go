@@ -3,6 +3,7 @@ package tcplistener
 import (
 	"Threshold/pkg/dynkey"
 	"Threshold/pkg/types"
+	"Threshold/server/decision"
 	"Threshold/server/fingerprint"
 	servernode "Threshold/server/node"
 	"Threshold/server/portrait"
@@ -18,7 +19,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,6 +134,7 @@ type Deps struct {
 	Router   *router_v2.Router
 	Engine   DecisionEvaluator
 	Portrait *portrait.Store
+	Analyzer *decision.AsyncAnalyzer
 	Node     *servernode.Node // v3 入口：Region 准入 + Node 共享 SR
 	Runtime  security.Runtime // 可选，nil 时走原始转发
 	DynKey   *dynkey.Manager  // 可选，nil 时不启用动态密钥
@@ -369,9 +370,10 @@ type Listener struct {
 	alert     AlertSender
 	deps      Deps
 	runtime   security.Runtime // 可选，从 deps 中获取
-	pool      *ConnPool        // mTLS 连接池（现有）
-	dynPool   *ConnPool        // 动态密钥连接池（新增）
-	dynKey    *dynkey.Manager  // 动态密钥管理器（新增，可选）
+	executor  *security.OperationExecutor
+	pool      *ConnPool       // mTLS 连接池（现有）
+	dynPool   *ConnPool       // 动态密钥连接池（新增）
+	dynKey    *dynkey.Manager // 动态密钥管理器（新增，可选）
 	closeCh   chan struct{}
 	closeOnce sync.Once
 	readyCh   chan struct{}
@@ -392,17 +394,18 @@ func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 	cfg.ApplyDefaults()
 
 	l := &Listener{
-		cfg:     cfg,
-		fp:      fp,
-		alert:   alert,
-		deps:    deps,
-		runtime: deps.Runtime,
-		pool:    NewConnPool(&cfg),
-		closeCh: make(chan struct{}),
-		readyCh: make(chan struct{}),
-		sem:     make(chan struct{}, cfg.MaxConns),
-		limiter: NewClientRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
-		conns:   make(map[net.Conn]struct{}),
+		cfg:      cfg,
+		fp:       fp,
+		alert:    alert,
+		deps:     deps,
+		runtime:  deps.Runtime,
+		executor: security.NewOperationExecutor(deps.Runtime),
+		pool:     NewConnPool(&cfg),
+		closeCh:  make(chan struct{}),
+		readyCh:  make(chan struct{}),
+		sem:      make(chan struct{}, cfg.MaxConns),
+		limiter:  NewClientRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
+		conns:    make(map[net.Conn]struct{}),
 	}
 
 	// 动态密钥：创建专用连接池
@@ -427,13 +430,19 @@ func New(cfg Config, fp FingerMatcher, alert AlertSender, deps Deps) *Listener {
 func (l *Listener) SetRuntime(rt security.Runtime) {
 	l.runtimeMu.Lock()
 	l.runtime = rt
+	l.executor = security.NewOperationExecutor(rt)
 	l.runtimeMu.Unlock()
 }
 
-func (l *Listener) getRuntime() security.Runtime {
+func (l *Listener) getRuntimePath() (security.Runtime, *security.OperationExecutor) {
 	l.runtimeMu.RLock()
 	defer l.runtimeMu.RUnlock()
-	return l.runtime
+	return l.runtime, l.executor
+}
+
+func (l *Listener) getRuntime() security.Runtime {
+	runtime, _ := l.getRuntimePath()
+	return runtime
 }
 
 // Ready is closed after the TLS listener has successfully bound its address.
@@ -721,6 +730,16 @@ func (l *Listener) handle(conn *tls.Conn) {
 			}
 		}
 	}
+	if l.deps.Portrait != nil && l.deps.Portrait.IsBlacklisted(hs.UUID) {
+		log.Printf("[tcplistener] administratively blacklisted: uuid=%s", hs.UUID)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
+		return
+	}
+	if posture, blocked := l.deps.Analyzer.Blocked(hs.UUID, hs.UUID); blocked {
+		log.Printf("[tcplistener] portrait posture blocked: uuid=%s rule=%s", hs.UUID, posture.RuleID)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
+		return
+	}
 
 	// 发送握手响应，在所有的密钥和证书验证结束之后我们在这里才正式的进入后面的更深一层的处理中
 	conn.SetWriteDeadline(time.Now().Add(l.cfg.WriteTimeout))
@@ -731,6 +750,32 @@ func (l *Listener) handle(conn *tls.Conn) {
 
 	connID := fmt.Sprintf("%s-%s-%d", authModeStr(hs.AuthMode), hs.UUID, time.Now().UnixNano())
 	log.Printf("[tcplistener] session: connID=%s uuid=%s → %s", connID, hs.UUID, hs.Target)
+	remoteIP, _, _ := net.SplitHostPort(remote)
+	portraitCtx := &types.ConnectionContext{
+		ConnectionID: connID,
+		// Legacy Mode3 does not carry a separate user identity. Device UUID is
+		// therefore the stable portrait subject for this compatibility path.
+		UserID:      hs.UUID,
+		DeviceUUID:  hs.UUID,
+		ConnectedAt: time.Now(),
+		IP:          remoteIP,
+		Protocol:    "legacy",
+		TargetAddr:  hs.Target,
+	}
+	if l.deps.Portrait != nil {
+		defer func() {
+			if l.deps.Analyzer != nil {
+				l.deps.Analyzer.ObserveConnectionClosed(portraitCtx)
+				return
+			}
+			summary, recordErr := l.deps.Portrait.RecordConnection(portraitCtx)
+			if recordErr != nil {
+				log.Printf("[tcplistener] portrait close failed connID=%s: %v", connID, recordErr)
+			} else if observer, ok := l.deps.Engine.(decision.ConnectionObserver); ok {
+				observer.ObserveConnection(summary)
+			}
+		}()
+	}
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(l.cfg.RequestReadTimeout))
@@ -747,7 +792,7 @@ func (l *Listener) handle(conn *tls.Conn) {
 			continue
 		}
 
-		l.secureRoute(conn, connID, hs.UUID, hs.Target, remote, reqData, hs.AuthMode)
+		l.secureRoute(conn, portraitCtx, connID, hs.UUID, hs.Target, remote, reqData, hs.AuthMode)
 	}
 }
 
@@ -764,29 +809,64 @@ func (l *Listener) handle(conn *tls.Conn) {
 //
 // 两条路径的共同点：都由 Listener 完成「读请求帧 → 处理 → 写响应帧」的完整往返，
 // 客户端收到的 StatusOK + Payload 就是一次完整的后端应答。
-func (l *Listener) secureRoute(conn *tls.Conn, connID, deviceUUID, target, remote string, reqData []byte, authMode byte) {
-	if rt := l.getRuntime(); rt != nil {
-		// 这里我们正式进入runtime这一层
-		resp := rt.Process(&security.ForwardRequest{
+func (l *Listener) secureRoute(conn *tls.Conn, portraitCtx *types.ConnectionContext, connID, deviceUUID, target, remote string, reqData []byte, authMode byte) {
+	if l.deps.Portrait != nil && l.deps.Portrait.IsBlacklisted(portraitCtx.DeviceUUID) {
+		log.Printf("[tcplistener] existing session administratively blacklisted: connID=%s", connID)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
+		return
+	}
+	if posture, blocked := l.deps.Analyzer.Blocked(portraitCtx.UserID, portraitCtx.DeviceUUID); blocked {
+		log.Printf("[tcplistener] existing session blocked by portrait posture: connID=%s rule=%s", connID, posture.RuleID)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
+		return
+	}
+	// Legacy v1/v2 frames represent complete operations. Only successfully
+	// parsed HTTP requests enter the L7 portrait engine; opaque payloads retain
+	// their existing connection/runtime security instead of being mislabeled.
+	if l.deps.Analyzer != nil && portraitCtx != nil {
+		parsed, parseErr := types.ParseProxyRequest(connID, deviceUUID, portraitCtx.UserID, time.Now().UnixMilli(), reqData)
+		if parseErr == nil {
+			parsed.TargetAddr = target
+			portraitCtx.RecordEvent(parsed.OpKey)
+			riskLevel := classifyLegacyPortraitRisk(parsed)
+			if l.deps.Router != nil {
+				riskLevel = l.deps.Router.Classify(parsed)
+			}
+			l.deps.Analyzer.ObserveOperation(portraitCtx, parsed, riskLevel)
+		}
+	}
+	if rt, executor := l.getRuntimePath(); rt != nil {
+		// Mode3 Legacy 与 Mode2 从这里开始使用完全相同的业务执行入口。
+		result := executor.Execute(&security.ForwardRequest{
 			ConnID:     connID,
 			DeviceUUID: deviceUUID,
 			Target:     target,
 			RawPayload: reqData,
 		})
-		if resp.Err != nil {
-			log.Printf("[tcplistener] runtime error: %v", resp.Err)
-			// 区分安全阻断和网络错误
-			if isSecurityDeny(resp.Err) {
-				writeRespFrame(conn, StatusBlocked, nil)
-			} else {
-				writeRespFrame(conn, StatusError, nil)
-			}
-			return
+		switch result.Status {
+		case security.OperationOK:
+			_ = writeRespFrame(conn, StatusOK, result.Payload)
+		case security.OperationDenied:
+			log.Printf("[tcplistener] runtime denied: %v", result.Err)
+			_ = writeRespFrame(conn, StatusBlocked, nil)
+		default:
+			log.Printf("[tcplistener] runtime failed: %v", result.Err)
+			_ = writeRespFrame(conn, StatusError, nil)
 		}
-		writeRespFrame(conn, StatusOK, resp.Payload)
 	} else {
 		// 这里就是在没有runtime的场景下直连后端了
 		l.forwardWithPool(conn, target, reqData, authMode)
+	}
+}
+
+func classifyLegacyPortraitRisk(parsed *types.ParsedRequest) types.RiskLevel {
+	switch parsed.Method {
+	case "GET", "HEAD", "OPTIONS":
+		return types.L0
+	case "DELETE":
+		return types.L2
+	default:
+		return types.L1
 	}
 }
 
@@ -820,6 +900,16 @@ func (l *Listener) handleStreamV1(conn *tls.Conn, remote string, raw []byte) {
 		if l.alert != nil {
 			l.alert.PutSimple(hs.UUID, err.Error())
 		}
+		return
+	}
+	if l.deps.Portrait != nil && l.deps.Portrait.IsBlacklisted(hs.UUID) {
+		log.Printf("[tcplistener] v3 administratively blacklisted: uuid=%s", hs.UUID)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
+		return
+	}
+	if posture, blocked := l.deps.Analyzer.Blocked(hs.UUID, hs.UUID); blocked {
+		log.Printf("[tcplistener] v3 portrait posture blocked: uuid=%s rule=%s", hs.UUID, posture.RuleID)
+		_ = writeRespFrame(conn, StatusBlocked, nil)
 		return
 	}
 	log.Printf("[tcplistener] v3 authentication accepted: uuid=%s auth=%s remote=%s",
@@ -887,10 +977,23 @@ func (l *Listener) handleStreamV1(conn *tls.Conn, remote string, raw []byte) {
 		}
 	}
 
-	// 一次 StreamSession 对应一个专属目标 TCP 连接。这里不能复用 Legacy
-	// Pool，否则不同客户端的有状态字节流会互相污染。
+	// 一次 StreamSession 对应一个专属目标 TCP 连接，不能复用空闲连接；
+	// 但连接必须由 Runtime 的统一 Sender 创建，以复用 App 后端校验、
+	// source binding 和拨号预算，不能在 Listener 内形成第二套发送层。
 	dialStarted := time.Now()
-	upstream, err := net.DialTimeout("tcp", target, l.cfg.DialTimeout)
+	var upstream net.Conn
+	if runtime := l.getRuntime(); runtime != nil {
+		dialer, ok := runtime.(security.StreamDialer)
+		if !ok {
+			log.Printf("[tcplistener] v3 runtime has no shared stream sender: connID=%s", connID)
+			_ = writeRespFrame(conn, StatusError, nil)
+			return
+		}
+		upstream, err = dialer.DialStream(appID, target, l.cfg.DialTimeout)
+	} else {
+		// 仅用于显式关闭 Security Runtime 的兼容装配。
+		upstream, err = net.DialTimeout("tcp", target, l.cfg.DialTimeout)
+	}
 	if err != nil {
 		log.Printf("[tcplistener] v3 target dial failed: connID=%s uuid=%s target=%s duration=%s err=%v",
 			connID, hs.UUID, target, time.Since(dialStarted), err)
@@ -1039,12 +1142,6 @@ func uint32ToInt(value uint32) int {
 }
 
 // isSecurityDeny 判断是否为安全策略拒绝（vs 网络/上游错误）
-func isSecurityDeny(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "cross-app denied") ||
-		strings.Contains(msg, "route:")
-}
-
 // ============================================================
 // 双连接池路由
 // ============================================================

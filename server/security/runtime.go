@@ -8,8 +8,10 @@ import (
 	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
 	"fmt"
+	"net"
 	"reflect"
 	"sync"
+	"time"
 )
 
 type ForwardRequest struct {
@@ -68,6 +70,12 @@ type StreamPlanner interface {
 	PlanStream(req *StreamRequest) (*StreamPlan, error)
 }
 
+// StreamDialer opens a dedicated Stream V1 connection through the same
+// Sender and App-scoped dialing policy used by request/response Adapters.
+type StreamDialer interface {
+	DialStream(appID, target string, timeout time.Duration) (net.Conn, error)
+}
+
 // SidecarAware exposes deployment metadata used by RuntimePlugin bindings.
 type SidecarAware interface {
 	Sidecars() []sidecar.Status
@@ -102,6 +110,7 @@ type defaultRuntime struct {
 	identityInjector *identity.Injector
 	sidecarPipeline  *sidecar.Pipeline
 	runtimePlugins   *runtimeplugin.Manager
+	sender           *Sender
 }
 
 type RuntimeConfig struct {
@@ -124,6 +133,7 @@ type runtimeComponents struct {
 	identityInjector *identity.Injector
 	sidecarPipeline  *sidecar.Pipeline
 	runtimePlugins   *runtimeplugin.Manager
+	sender           *Sender
 }
 
 func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
@@ -143,6 +153,7 @@ func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
 		identityInjector: components.identityInjector,
 		sidecarPipeline:  components.sidecarPipeline,
 		runtimePlugins:   components.runtimePlugins,
+		sender:           components.sender,
 	}, nil
 }
 
@@ -191,9 +202,11 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 		return nil, fmt.Errorf("runtime plugins: %w", err)
 	}
 	tokenManager := authz.NewTokenManager(authzSecret(cfg.Authz))
+	sender := NewSender(poolManager)
 	httpAdapter := NewHTTPAdapter(upstreamRouter, poolManager, identityInjector, crossAppAuthz, fieldScrubber, tokenManager).
+		withSender(sender).
 		WithRuntimePlugins(runtimePlugins)
-	genericAdapter := NewGenericAdapter(upstreamRouter, poolManager)
+	genericAdapter := NewGenericAdapter(upstreamRouter, poolManager).withSender(sender)
 
 	return &runtimeComponents{
 		adapters:         []Adapter{httpAdapter},
@@ -205,6 +218,7 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 		identityInjector: identityInjector,
 		sidecarPipeline:  sidecarPipeline,
 		runtimePlugins:   runtimePlugins,
+		sender:           sender,
 	}, nil
 }
 
@@ -252,6 +266,18 @@ func (r *defaultRuntime) PlanStream(req *StreamRequest) (*StreamPlan, error) {
 	return &StreamPlan{Target: req.Target, AppID: app.ID}, nil
 }
 
+func (r *defaultRuntime) DialStream(appID, target string, timeout time.Duration) (net.Conn, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return nil, fmt.Errorf("security runtime is closed")
+	}
+	if r.sender == nil {
+		return nil, fmt.Errorf("security runtime sender is unavailable")
+	}
+	return r.sender.OpenStream(appID, target, timeout)
+}
+
 func (r *defaultRuntime) Sidecars() []sidecar.Status {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -296,6 +322,7 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 	r.identityInjector = components.identityInjector
 	r.sidecarPipeline = components.sidecarPipeline
 	r.runtimePlugins = components.runtimePlugins
+	r.sender = components.sender
 	r.mu.Unlock()
 	if oldPoolManager != nil {
 		oldPoolManager.Close()

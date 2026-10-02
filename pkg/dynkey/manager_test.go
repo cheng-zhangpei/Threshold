@@ -97,6 +97,64 @@ func TestVerify_CorrectToken(t *testing.T) {
 	}
 }
 
+func TestConnectionProofBindsFactsAndRejectsReplay(t *testing.T) {
+	signer := NewManagerWithSecret("mode2-shared-secret", 60, 1)
+	verifier := NewManagerWithSecret("mode2-shared-secret", 60, 1)
+	t.Cleanup(signer.Stop)
+	t.Cleanup(verifier.Stop)
+
+	facts := ConnectionFacts{
+		UserID: "alice", DeviceUUID: "device-001", IP: "192.0.2.10",
+		OSType: "linux", Timestamp: time.Now().UnixMilli(),
+		Protocol: "tcp", TargetAddr: "app.example:443",
+	}
+	nonce, token, err := signer.SignConnection(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tampered := facts
+	tampered.TargetAddr = "admin.example:443"
+	if verifier.VerifyConnection(tampered, nonce, token) {
+		t.Fatal("proof was accepted for a different target")
+	}
+	// A failed signature check must not consume the nonce.
+	if !verifier.VerifyConnection(facts, nonce, token) {
+		t.Fatal("valid proof was rejected after tampered attempt")
+	}
+	if verifier.VerifyConnection(facts, nonce, token) {
+		t.Fatal("replayed proof was accepted")
+	}
+}
+
+func TestConnectionProofRejectsWrongSecretAndStaleTimestamp(t *testing.T) {
+	signer := NewManagerWithSecret("right-secret", 60, 1)
+	wrongVerifier := NewManagerWithSecret("wrong-secret", 60, 1)
+	t.Cleanup(signer.Stop)
+	t.Cleanup(wrongVerifier.Stop)
+
+	facts := ConnectionFacts{DeviceUUID: "device-001", Timestamp: time.Now().UnixMilli(), Protocol: "tcp", TargetAddr: "127.0.0.1:80"}
+	nonce, token, err := signer.SignConnection(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrongVerifier.VerifyConnection(facts, nonce, token) {
+		t.Fatal("proof signed by a different master secret was accepted")
+	}
+
+	stale := facts
+	stale.Timestamp = time.Now().Add(-3 * time.Minute).UnixMilli()
+	nonce, token, err = signer.SignConnection(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := NewManagerWithSecret("right-secret", 60, 1)
+	t.Cleanup(verifier.Stop)
+	if verifier.VerifyConnection(stale, nonce, token) {
+		t.Fatal("stale connection proof was accepted")
+	}
+}
+
 func TestVerify_WrongToken(t *testing.T) {
 	m := NewManagerWithSecret("test-secret-12345", 60, 1)
 	nonce := genNonce()

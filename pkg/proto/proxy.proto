@@ -62,10 +62,19 @@ service SecurityProxy {
 
     // ReloadSecurityRuntime
     // 动态重载 Security Runtime 配置（上游路由、白名单、字段过滤等）
-    // 配置从文件加载，变更后连接池重新初始化
+    // 管理端提交配置内容与期望版本，成功后原子发布新 Runtime
     rpc ReloadSecurityRuntime(ReloadSecurityRuntimeRequest) returns (ReloadSecurityRuntimeResponse);
     // 查询 Security Runtime 中已注册的 sidecar 与二级 SAGE 域状态。
     rpc GetSecurityRuntimeStatus(GetSecurityRuntimeStatusRequest) returns (GetSecurityRuntimeStatusResponse);
+
+    // Resource-oriented App control plane. These methods mutate the same
+    // atomic Runtime generation as ReloadSecurityRuntime without accepting a
+    // YAML document.
+    rpc GetApp(GetAppRequest) returns (GetAppResponse);
+    rpc ListApps(ListAppsRequest) returns (ListAppsResponse);
+    rpc UpsertApp(UpsertAppRequest) returns (AppMutationResponse);
+    rpc DeleteApp(DeleteAppRequest) returns (AppMutationResponse);
+    rpc IssueCrossAppToken(IssueCrossAppTokenRequest) returns (IssueCrossAppTokenResponse);
 
     // Admin: Device auth mode management
     rpc SetDeviceAuthMode(SetDeviceAuthModeRequest) returns (SetDeviceAuthModeResponse);
@@ -102,6 +111,7 @@ message ProxyRequest {
 
     // timestamp 请求发起时间戳（Unix 毫秒）
     int64 timestamp = 6;
+
 
     
 }
@@ -162,6 +172,13 @@ message ConnectionInit {
     int64 timestamp = 5;
     string protocol = 6;   // "http", "https", "tcp", "mysql", ...
     string target_addr = 7;
+
+    // Mode1/Mode2 client authentication carried inside the server-authenticated
+    // TLS channel. The HMAC covers every ConnectionInit fact plus auth_nonce.
+    string auth_mode = 8;
+    bytes auth_nonce = 9;
+    bytes auth_token = 10;
+    uint32 auth_version = 11;
 }
 
 // ============================================================
@@ -278,9 +295,12 @@ message LoginAdminResponse {
 // ============================================================
 
 message ReloadSecurityRuntimeRequest {
-    // config_path 配置文件路径（YAML）
-    // 为空时服务端使用启动时的默认配置路径
+    // Deprecated compatibility path. Cluster-safe clients should submit the
+    // immutable file content through config_yaml.
     string config_path = 1;
+    string token = 2;
+    bytes config_yaml = 3;
+    uint64 expected_version = 4;
 }
 
 message ReloadSecurityRuntimeResponse {
@@ -288,6 +308,8 @@ message ReloadSecurityRuntimeResponse {
     string reason = 2;
     // reloaded_at 重载完成的时间戳（Unix 毫秒）
     int64 reloaded_at = 3;
+    uint64 version = 4;
+    string config_sha256 = 5;
 }
 
 message GetSecurityRuntimeStatusRequest {
@@ -323,6 +345,86 @@ message GetSecurityRuntimeStatusResponse {
     repeated RuntimeSidecarStatus sidecars = 2;
     string reason = 4;
     repeated ExternalRuntimePluginStatus runtime_plugins = 5;
+    uint64 config_version = 6;
+    string config_sha256 = 7;
+    int64 config_applied_at = 8;
+}
+
+message AppPoolConfig {
+    string local_addr = 1;
+    int32 max_per_host = 2;
+    int32 min_idle = 3;
+    string max_lifetime = 4;
+    string max_idle = 5;
+    string cleanup_mode = 6;
+}
+
+message AppResource {
+    string id = 1;
+    repeated string domains = 2;
+    repeated string paths = 3;
+    repeated string backends = 4;
+    string subnet = 5;
+    string lb_policy = 6;
+    AppPoolConfig pool = 7;
+}
+
+message GetAppRequest {
+    string token = 1;
+    string id = 2;
+}
+
+message GetAppResponse {
+    bool found = 1;
+    string reason = 2;
+    AppResource app = 3;
+    uint64 version = 4;
+}
+
+message ListAppsRequest {
+    string token = 1;
+}
+
+message ListAppsResponse {
+    repeated AppResource apps = 1;
+    string reason = 2;
+    uint64 version = 3;
+}
+
+message UpsertAppRequest {
+    string token = 1;
+    uint64 expected_version = 2;
+    AppResource app = 3;
+}
+
+message DeleteAppRequest {
+    string token = 1;
+    uint64 expected_version = 2;
+    string id = 3;
+}
+
+message AppMutationResponse {
+    bool success = 1;
+    string reason = 2;
+    uint64 version = 3;
+    string config_sha256 = 4;
+    int64 applied_at = 5;
+}
+
+message IssueCrossAppTokenRequest {
+    string token = 1;
+    string from_app = 2;
+    string to_app = 3;
+    string path = 4;
+    string method = 5;
+}
+
+message IssueCrossAppTokenResponse {
+    bool success = 1;
+    string reason = 2;
+    string cross_app_token = 3;
+    int64 expires_at = 4;
+    uint64 config_version = 5;
 }
 
 // ============================================================

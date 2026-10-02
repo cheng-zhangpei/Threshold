@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
+	"sync"
 	"time"
 
+	"Threshold/pkg/dynkey"
 	pb "Threshold/pkg/proto/pb"
 )
 
@@ -18,10 +21,13 @@ type Gateway struct {
 	osType     string
 	localIP    string
 	client     pb.SecurityProxyClient
+	dynamicKey *dynkey.Manager
 	ctx        context.Context
+	mu         sync.RWMutex
+	listener   net.Listener
 }
 
-func NewGateway(listenAddr, userID, deviceUUID, osType, localIP string, client pb.SecurityProxyClient) *Gateway {
+func NewGateway(listenAddr, userID, deviceUUID, osType, localIP string, client pb.SecurityProxyClient, dynamicKey *dynkey.Manager) *Gateway {
 	return &Gateway{
 		listenAddr: listenAddr,
 		userID:     userID,
@@ -29,6 +35,7 @@ func NewGateway(listenAddr, userID, deviceUUID, osType, localIP string, client p
 		osType:     osType,
 		localIP:    localIP,
 		client:     client,
+		dynamicKey: dynamicKey,
 	}
 }
 
@@ -38,17 +45,43 @@ func (g *Gateway) Start() error {
 	if err != nil {
 		return err
 	}
-	log.Printf("[SOCKS5] listening on %s", g.listenAddr)
+	boundAddr := lis.Addr().String()
+	g.mu.Lock()
+	g.listener = lis
+	g.listenAddr = boundAddr
+	g.mu.Unlock()
+	log.Printf("[SOCKS5] listening on %s", boundAddr)
 
 	for {
 		conn, err := lis.Accept()
-		log.Println("[SOCKS5] accepting connection")
 		if err != nil {
+			if err == net.ErrClosed || strings.Contains(err.Error(), "use of closed network connection") {
+				return nil
+			}
 			log.Printf("[SOCKS5] accept error: %v", err)
 			continue
 		}
 		go g.handleConn(conn)
 	}
+}
+
+// Addr returns the bound address after Start has created its listener.
+func (g *Gateway) Addr() string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.listenAddr
+}
+
+// Stop releases the SOCKS5 listener. Active connections complete according to
+// their own stream lifecycle; new connections are no longer accepted.
+func (g *Gateway) Stop() error {
+	g.mu.RLock()
+	listener := g.listener
+	g.mu.RUnlock()
+	if listener == nil {
+		return nil
+	}
+	return listener.Close()
 }
 
 func (g *Gateway) handleConn(conn net.Conn) {
@@ -190,6 +223,20 @@ func (g *Gateway) establishGRPCConnection(targetAddr string) (string, error) {
 		Timestamp:  time.Now().UnixMilli(),
 		Protocol:   "tcp",
 		TargetAddr: targetAddr,
+	}
+	if g.dynamicKey != nil {
+		nonce, token, signErr := g.dynamicKey.SignConnection(dynkey.ConnectionFacts{
+			UserID: req.UserId, DeviceUUID: req.DeviceUuid, IP: req.Ip,
+			OSType: req.OsType, Timestamp: req.Timestamp,
+			Protocol: req.Protocol, TargetAddr: req.TargetAddr,
+		})
+		if signErr != nil {
+			return "", signErr
+		}
+		req.AuthMode = dynkey.ConnectionAuthMode
+		req.AuthVersion = dynkey.ConnectionAuthVersion
+		req.AuthNonce = nonce
+		req.AuthToken = token
 	}
 	resp, err := g.client.EstablishConnection(ctx, req)
 	if err != nil {

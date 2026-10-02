@@ -226,14 +226,14 @@ func TestIntegration_ProxyStream_DELETE_L2(t *testing.T) {
 	fmt.Printf("DELETE L2 OK: status=%v reason=%s\n", resp.Status, resp.Reason)
 }
 
-func TestIntegration_ProxyStream_FingerprintMismatch(t *testing.T) {
+func TestIntegration_ProxyStream_ConnectionIdentityMismatch(t *testing.T) {
 	e := setupTestEnv(t)
 	connResp, _ := e.client.EstablishConnection(context.Background(), testConnInit(e.target))
 
 	stream, _ := e.client.ProxyStream(context.Background())
 	rawHTTP := []byte(fmt.Sprintf("GET /api/cloud/public/images HTTP/1.1\r\nHost: %s\r\nX-Proxy-UUID: wrong-device-uuid\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1\r\n\r\n", e.target))
 	stream.Send(&pb.ProxyRequest{
-		ConnectionId: connResp.ConnectionId, DeviceUuid: "scripts-device-uuid-001",
+		ConnectionId: connResp.ConnectionId, DeviceUuid: "wrong-device-uuid",
 		UserId: "scripts-user", RawHttpRequest: rawHTTP, Timestamp: time.Now().UnixMilli(),
 	})
 
@@ -241,7 +241,7 @@ func TestIntegration_ProxyStream_FingerprintMismatch(t *testing.T) {
 	if resp.Status != pb.Status_BLOCKED {
 		t.Errorf("status = %v, want BLOCKED", resp.Status)
 	}
-	fmt.Printf("Fingerprint Mismatch OK: status=%v\n", resp.Status)
+	fmt.Printf("Connection identity mismatch OK: status=%v\n", resp.Status)
 }
 
 func TestIntegration_PullApproved(t *testing.T) {

@@ -23,7 +23,9 @@ func isOffHours(t time.Time) bool {
 }
 
 func isDeleteOp(op string) bool {
-	return strings.Contains(op, ".delete")
+	normalized := strings.ToLower(strings.TrimSpace(op))
+	return strings.HasPrefix(normalized, "delete ") ||
+		normalized == "delete" || strings.Contains(normalized, ".delete")
 }
 
 func countDeletes(eventCounts map[string]int) int {
@@ -144,7 +146,7 @@ var DECISION_RULES = []Rule{
 	{ID: "R08_UPLOAD_THEN_START", Description: "upload then start VM, suspicious payload",
 		Condition: func(ctx *types.ConnectionContext, _ []*types.ConnectionSummary, _ types.RiskLevel, _ *portrait.Store) bool {
 			hasUpload := false
-			for _, e := range ctx.Events {
+			for _, e := range ctx.EventsSnapshot() {
 				if e.OpType == "image.upload" {
 					hasUpload = true
 				}
@@ -160,7 +162,7 @@ var DECISION_RULES = []Rule{
 	// R09: Off-hours write
 	{ID: "R09_OFF_HOURS_WRITE", Description: "write ops during off-hours (0:00-6:00)",
 		Condition: func(ctx *types.ConnectionContext, _ []*types.ConnectionSummary, _ types.RiskLevel, _ *portrait.Store) bool {
-			for _, e := range ctx.Events {
+			for _, e := range ctx.EventsSnapshot() {
 				if !READ_OPS[e.OpType] && isOffHours(e.Timestamp) {
 					log.Printf("[RULE] %s | user=%s device=%s conn=%s | write op=%s at off-hours %s",
 						"R09", ctx.UserID, ctx.DeviceUUID, ctx.ConnectionID, e.OpType, e.Timestamp.Format("15:04"))

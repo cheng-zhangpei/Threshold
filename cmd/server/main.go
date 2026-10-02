@@ -26,6 +26,7 @@ import (
 	"Threshold/pkg/types"
 	"Threshold/server/alert"
 	"Threshold/server/decision"
+	decisionv2 "Threshold/server/decision/v2"
 	"Threshold/server/dispatch"
 	"Threshold/server/fingerprint"
 	servergrpc "Threshold/server/grpc"
@@ -88,15 +89,35 @@ func main() {
 	// --- 用户画像 + 决策引擎 ---
 	var ps *portrait.Store
 	if cfg.Portrait.Enable {
-		ps = portrait.NewStore(store)
+		ps = portrait.NewStoreWithHistoryLimit(store, cfg.Portrait.HistoryLimit)
 	}
-	var engine *decision.Engine
+	var engine decision.Evaluator
 	if cfg.Portrait.Enable {
-		engine = decision.NewEngine(ps)
+		switch cfg.Portrait.Engine {
+		case "legacy":
+			engine = decision.NewEngine(ps)
+		case "v2":
+			engine = decisionv2.NewEngine(cfg.Portrait.Algorithm, ps)
+		default:
+			log.Fatalf("unsupported portrait engine %q", cfg.Portrait.Engine)
+		}
+		log.Printf("portrait decision engine initialized: engine=%s history_limit=%d", cfg.Portrait.Engine, cfg.Portrait.HistoryLimit)
 	}
 
 	// --- 告警队列 ---
 	alertQueue := alert.NewAlertQueue()
+	var portraitAnalyzer *decision.AsyncAnalyzer
+	if engine != nil {
+		portraitAnalyzer, err = decision.NewAsyncAnalyzerWithConfig(engine, ps, alertQueue, decision.AnalyzerConfig{
+			QueueSize: cfg.Portrait.QueueSize, Window: time.Duration(cfg.Portrait.WindowSeconds) * time.Second,
+			BlockTTL: time.Duration(cfg.Portrait.BlockTTLSeconds) * time.Second, MaxSubjects: cfg.Portrait.MaxSubjects, MaxWindowEvents: cfg.Portrait.MaxWindowEvents,
+		})
+		if err != nil {
+			log.Fatalf("portrait analyzer: %v", err)
+		}
+		defer portraitAnalyzer.Stop()
+		log.Printf("portrait analyzer started: mode=async queue_size=%d", cfg.Portrait.QueueSize)
+	}
 
 	// --- DispatchManager ---
 	policy := dispatch.PolicyFromConfig(types.PoolPolicy{
@@ -113,8 +134,8 @@ func main() {
 		dm = dispatch.NewDispatchManager(dispatch.DispatcherConfig{
 			Policy: policy,
 			Store:  store,
-			DecisionFn: func(ctx *types.ConnectionContext, history []*types.ConnectionSummary, riskLevel types.RiskLevel) *types.Decision {
-				return engine.Evaluate(ctx, history, riskLevel)
+			DecisionFn: func(*types.ConnectionContext, []*types.ConnectionSummary, types.RiskLevel) *types.Decision {
+				return &types.Decision{Action: types.ALLOW, Reason: "portrait analysis is asynchronous", RuleID: "ASYNC_PORTRAIT"}
 			},
 		}, outputBuf, alertQueue)
 		defer dm.Shutdown()
@@ -144,20 +165,29 @@ func main() {
 	}
 
 	// ============================================================
-	// gRPC TLS 配置（自动检测证书，有则 mTLS，无则降级）
+	// Dynamic-key mode uses one-way TLS plus a connection-bound HMAC in
+	// EstablishConnection. Legacy mTLS remains the safe compatibility path when
+	// dynamic-key authentication is not explicitly enabled.
 	// ============================================================
 	serverCertPath := "./data/certs/server.crt"
 	serverKeyPath := "./data/certs/server.key"
 	caCertPath := "./data/ca/ca.crt"
-
 	var grpcCreds credentials.TransportCredentials
 	if _, err := os.Stat(serverCertPath); err == nil {
-		tlsCfg, err := pki.ServerTLSConfig(serverCertPath, serverKeyPath, caCertPath)
+		clientCA := caCertPath
+		if cfg.GRPC.DynamicKey.Enabled {
+			clientCA = ""
+		}
+		tlsCfg, err := pki.ServerTLSConfig(serverCertPath, serverKeyPath, clientCA)
 		if err != nil {
 			log.Fatalf("server TLS config: %v", err)
 		}
 		grpcCreds = credentials.NewTLS(tlsCfg)
-		log.Println("gRPC server: mTLS enabled")
+		if cfg.GRPC.DynamicKey.Enabled {
+			log.Println("gRPC server: server-authenticated TLS + dynamic-key client authentication enabled")
+		} else {
+			log.Println("gRPC server: legacy mTLS enabled (set grpc.dynamic_key.enabled=true to migrate)")
+		}
 	} else {
 		log.Println("gRPC server: no TLS (dev mode)")
 	}
@@ -230,6 +260,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "grpc server: %v\n", err)
 		os.Exit(1)
 	}
+	grpcServer.SetPortraitAnalyzer(portraitAnalyzer)
 
 	go func() {
 		log.Printf("Threshold gRPC server starting on %s\n", cfg.GRPC.ListenAddr)
@@ -296,6 +327,7 @@ func main() {
 				Router:   r2,
 				Engine:   engine,
 				Portrait: ps,
+				Analyzer: portraitAnalyzer,
 				Node:     thresholdNode,
 				Runtime:  thresholdNode.Runtime(),
 				DynKey:   dynKeyMgr,
@@ -387,7 +419,10 @@ func PrintServerConfig(cfg *config.ServerConfig) {
 	// Portrait
 	printSection("Portrait Engine", []kv{
 		{"Enabled", fmt.Sprintf("%v", cfg.Portrait.Enable)},
-		{"DB Path", cfg.Portrait.DBPath},
+		{"Engine", cfg.Portrait.Engine},
+		{"Execution", "asynchronous"},
+		{"Queue Size", fmt.Sprintf("%d", cfg.Portrait.QueueSize)},
+		{"Shared DB Path", cfg.Fingerprint.DBPath},
 		{"History Limit", fmt.Sprintf("%d", cfg.Portrait.HistoryLimit)},
 	})
 

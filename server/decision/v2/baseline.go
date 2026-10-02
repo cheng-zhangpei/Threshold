@@ -13,8 +13,8 @@ import (
 //
 // 核心思路：
 //   - 每个设备维护 hourlyDistribution[24]（每小时操作占比）
-//   - 每个设备维护事件率的移动平均和标准差
-//   - 新数据以指数衰减方式融入基线（alpha=0.1）
+//   - 每个设备维护每连接事件数量的累计均值和标准差
+//   - 小时分布以指数衰减方式更新（alpha=0.1）
 //   - 异常检测：当前值偏离均值超过 N 个标准差 → 异常
 type BaselineStore struct {
 	mu        sync.RWMutex
@@ -25,7 +25,7 @@ type DeviceBaseline struct {
 	DeviceUUID       string
 	TotalConnections int
 	HourlyDist       [24]float64 // 每小时连接占比（归一化后和为1）
-	EventRateMean    float64     // 每连接平均事件数（指数移动平均）
+	EventRateMean    float64     // 每连接平均事件数（累计均值；非每秒速率）
 	EventRateVar     float64     // 事件率方差
 	WriteRatioMean   float64     // 写操作占比均值
 	WriteRatioVar    float64     // 写操作占比方差
@@ -46,6 +46,9 @@ const (
 
 // Update 用新的连接摘要更新基线
 func (bs *BaselineStore) Update(summary *types.ConnectionSummary) {
+	if summary == nil || summary.TotalEvents <= 0 || len(summary.FlagsTriggered) > 0 {
+		return
+	}
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 
@@ -94,7 +97,7 @@ func (bs *BaselineStore) DetectAnomalies(deviceUUID string, currentHour int, eve
 	defer bs.mu.RUnlock()
 
 	bl, ok := bs.baselines[deviceUUID]
-	if !ok || bl.TotalConnections < 3 {
+	if !ok || bl.TotalConnections < 3 || currentHour < 0 || currentHour > 23 {
 		return nil, 0 // 数据不足，不检测
 	}
 
@@ -107,9 +110,10 @@ func (bs *BaselineStore) DetectAnomalies(deviceUUID string, currentHour int, eve
 	}
 
 	// 2. 事件率异常：偏离均值超过 N 个标准差
-	if bl.EventRateVar > 0 {
-		sigma := math.Sqrt(bl.EventRateVar)
-		zScore := math.Abs(eventRate-bl.EventRateMean) / sigma
+	{
+		sigma := math.Max(math.Sqrt(bl.EventRateVar), math.Max(1, bl.EventRateMean*0.2))
+		// 活跃窗口的低数量不是攻击；只检测显著增长。
+		zScore := (eventRate - bl.EventRateMean) / sigma
 		if zScore > sigmaThreshold {
 			anomalies = append(anomalies, "event_rate_spike")
 			totalScore += math.Min(zScore/sigmaThreshold*0.3, 0.5)
@@ -117,9 +121,9 @@ func (bs *BaselineStore) DetectAnomalies(deviceUUID string, currentHour int, eve
 	}
 
 	// 3. 写比例异常
-	if bl.WriteRatioVar > 0 {
-		sigma := math.Sqrt(bl.WriteRatioVar)
-		zScore := math.Abs(writeRatio-bl.WriteRatioMean) / sigma
+	{
+		sigma := math.Max(math.Sqrt(bl.WriteRatioVar), 0.1)
+		zScore := (writeRatio - bl.WriteRatioMean) / sigma
 		if zScore > sigmaThreshold {
 			anomalies = append(anomalies, "write_ratio_drift")
 			totalScore += math.Min(zScore/sigmaThreshold*0.2, 0.4)

@@ -3,6 +3,14 @@
 # 全局用户ID（如果各模块没有单独指定，则使用此值）
 user_id: "default-user"
 
+# Mode1/Mode2 身份证明。生产环境应启用，并通过环境变量注入共享密钥；
+# 配置文件中不得保存明文密钥。
+dynamic_key:
+  enabled: false
+  rotation_seconds: 60
+  tolerance_buckets: 1
+  master_secret_env: "THRESHOLD_MASTER_SECRET"
+
 # ========== 模式一：原生 gRPC 代理（为 IDV Client 服务） ==========
 proxy:
   listen_addr: "127.0.0.1:9090"

@@ -242,6 +242,29 @@ func TestConfidence_EstablishedDevice(t *testing.T) {
 	}
 }
 
+func TestConfiguredFactorWeightIsApplied(t *testing.T) {
+	_, ps := newTestEngine(t)
+	cfg := DefaultEngineConfig()
+	for i := range cfg.Factors {
+		if cfg.Factors[i].Name == "device_trust" {
+			cfg.Factors[i].Weight = 0.77
+		}
+	}
+	engine := NewEngine(cfg, ps)
+	assessment := engine.Assess(&types.ConnectionContext{
+		ConnectionID: "weighted", UserID: "new-user", DeviceUUID: "new-device", ConnectedAt: time.Now(),
+	}, nil, types.L0)
+	for _, factor := range assessment.Factors {
+		if factor.Name == "device_trust" {
+			if factor.Weight != 0.77 || factor.Weighted != factor.Score*0.77 {
+				t.Fatalf("configured weight not applied: %#v", factor)
+			}
+			return
+		}
+	}
+	t.Fatal("device_trust factor missing")
+}
+
 // ==================== Baseline Tests ====================
 
 func TestBaseline_UpdateAndDetect(t *testing.T) {

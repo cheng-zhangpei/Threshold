@@ -2,6 +2,7 @@ package tcplistener
 
 import (
 	"Threshold/pkg/dynkey"
+	"Threshold/pkg/storage"
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -26,13 +27,28 @@ import (
 
 	"Threshold/pkg/types"
 	"Threshold/server/alert"
+	"Threshold/server/decision"
+	decisionv2 "Threshold/server/decision/v2"
 	"Threshold/server/fingerprint"
+	"Threshold/server/portrait"
+	"Threshold/server/security"
 )
 
 type fakeMatcher struct {
 	matched bool
 	diffs   []fingerprint.DimensionDiff
 }
+
+type countingPortraitRuntime struct {
+	calls atomic.Int32
+}
+
+func (r *countingPortraitRuntime) Process(*security.ForwardRequest) *security.ForwardResponse {
+	r.calls.Add(1)
+	return &security.ForwardResponse{Payload: []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")}
+}
+
+func (*countingPortraitRuntime) Reload(security.RuntimeConfig) error { return nil }
 
 func (f *fakeMatcher) Match(fp types.DeviceFingerprint) fingerprint.MatchResult {
 	return fingerprint.MatchResult{Matched: f.matched, AuditDiffs: f.diffs}
@@ -323,6 +339,96 @@ func TestMode3_NormalFlow(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "hello") {
 		t.Fatalf("body: %q", string(body))
+	}
+}
+
+func TestMode3LegacyPortraitV2AsyncFindingBlocksNextFrame(t *testing.T) {
+	store, err := storage.NewBoltStore(filepath.Join(t.TempDir(), "portrait.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	portraitStore := portrait.NewStoreWithHistoryLimit(store, 10)
+	engine := decisionv2.NewDefaultEngine(portraitStore)
+	analyzer := decision.NewAsyncAnalyzer(engine, portraitStore, alert.NewAlertQueue(), 16)
+	runtime := &countingPortraitRuntime{}
+
+	certPath, keyPath := selfSignedCertFiles(t)
+	lp := freePort(t)
+	closeFn := startListenerWithDeps(t, Config{
+		ListenAddr:         fmt.Sprintf("127.0.0.1:%d", lp),
+		CertFile:           certPath,
+		KeyFile:            keyPath,
+		MaxPayloadSize:     1 << 20,
+		MaxResponseSize:    10 << 20,
+		RequestReadTimeout: 5 * time.Second,
+	}, nil, alert.NewAlertQueue(), Deps{Engine: engine, Portrait: portraitStore, Analyzer: analyzer, Runtime: runtime})
+	listenerClosed := false
+	defer func() {
+		if !listenerClosed {
+			closeFn()
+		}
+		analyzer.Stop()
+	}()
+
+	conn := tlsDial(t, fmt.Sprintf("127.0.0.1:%d", lp))
+	hs := buildTestHandshake("portrait-device", net.IPv4(127, 0, 0, 1), 18080)
+	if err := sendFrame(conn, hs); err != nil {
+		t.Fatal(err)
+	}
+	status, _, err := readRespStatus(conn)
+	if err != nil || status != StatusOK {
+		t.Fatalf("handshake status=%x err=%v", status, err)
+	}
+
+	request := []byte("DELETE /api/cloud/public/images/42 HTTP/1.1\r\nHost: backend.invalid\r\nContent-Length: 0\r\n\r\n")
+	for requestNumber := 1; requestNumber <= 3; requestNumber++ {
+		if err := sendFrame(conn, request); err != nil {
+			t.Fatal(err)
+		}
+		status, _, err = readRespStatus(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := byte(StatusOK)
+		if status != want {
+			t.Fatalf("request %d status=%x, want %x", requestNumber, status, want)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, blocked := analyzer.Blocked("portrait-device", "portrait-device"); blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("asynchronous analyzer did not materialize a blocked posture")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := sendFrame(conn, []byte("GET /health HTTP/1.1\r\nHost: backend.invalid\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	status, _, err = readRespStatus(conn)
+	if err != nil || status != StatusBlocked {
+		t.Fatalf("subsequent request status=%x err=%v, want blocked", status, err)
+	}
+	if got := runtime.calls.Load(); got != 3 {
+		t.Fatalf("Runtime calls=%d, want 3", got)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closeFn()
+	listenerClosed = true
+	analyzer.Stop()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for len(portraitStore.GetHistory("portrait-device", 10)) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	history := portraitStore.GetHistory("portrait-device", 10)
+	if len(history) != 1 || len(history[0].FlagsTriggered) == 0 || history[0].FlagsTriggered[0] != "HARD_BULK_DELETE" {
+		t.Fatalf("legacy portrait history=%#v", history)
 	}
 }
 

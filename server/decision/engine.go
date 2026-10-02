@@ -5,6 +5,19 @@ import (
 	"Threshold/server/portrait"
 )
 
+// Evaluator is the stable admission contract shared by the legacy rule engine
+// and the heuristic v2 engine. Transport and dispatch depend on this contract,
+// not on either concrete implementation.
+type Evaluator interface {
+	Evaluate(ctx *types.ConnectionContext, history []*types.ConnectionSummary, riskLevel types.RiskLevel) *types.Decision
+}
+
+// ConnectionObserver is implemented by engines that learn from completed
+// connections. Learning happens after the portrait summary is persisted.
+type ConnectionObserver interface {
+	ObserveConnection(summary *types.ConnectionSummary)
+}
+
 type Engine struct {
 	rules []Rule
 	store *portrait.Store

@@ -1,7 +1,6 @@
 ```markdown
 # Security Runtime 用户手册
 
-**@author**: 程章培
 
 ---
 
@@ -453,6 +452,20 @@ python3 scripts/attack_tests.py
 | `/api/a/users/`              | `/api/a/users`  |
 
 规范化后的路径用于路由匹配和转发，防止路径遍历攻击。
+
+---
+
+## 外部 Runtime 插件运维（已实现）
+
+　　若需要把安全动作决策交给外部微服务，应在 `security_runtime.runtime_plugins` 下显式启用插件，并配置唯一名称、插件种类、generation、外部配置文件、提交模式、App/路径作用域和操作映射；endpoint、传输方式和超时由其引用的 sidecar 提供。受管作用域内没有匹配操作时请求会被拒绝，不会自动绕过插件。旧 `sage_domains` 配置入口已删除。
+
+　　生产环境必须使用 `transport: tls`，至少配置受信 CA；需要双向认证时同时配置客户端证书和私钥。`insecure` 仅用于本机开发。配置文件不应包含 Threshold 无需知道的密钥，插件专用配置由 Threshold 原样读取并在构建新代际时通过 `Configure` 下发，单文件上限为 1 MiB。
+
+　　Reload 前应先确保外部插件服务可达且实现 `threshold.runtime.plugin.v1`。Threshold 会依次核对插件种类、API 版本、事务能力、配置结果和 Ready generation，全部成功才切换；失败时旧 Runtime 继续工作。运维人员可执行 `./bin/adminctl runtime-status -server 127.0.0.1:50051` 查看插件 Ready、generation、配置摘要、提交模式和作用域。
+
+　　SAGE 使用独立适配器接入。开发时先启动 SAGE Runtime，再启动 `sage-runtime-plugin-adapter`，最后启用 Threshold 配置并 Reload。当前 SAGE 以 domain ID 保存状态，不允许用相同 domain ID 覆盖仍在服务的不同 generation；升级 manifest 时应使用新 domain ID，或滚动部署新的 SAGE/Adapter 实例。适配器入站生产连接应启用 TLS/mTLS，适配器到 SAGE 的现有南向连接仍假设位于受保护的本机边界。
+
+　　若请求被拒绝，按顺序检查 App 与路径是否进入插件作用域、方法与路径模板是否存在、参数选择器是否能从路径或 JSON 请求体提取、插件 active generation 是否一致，以及 Commit/Abort 是否成功。不要通过关闭 fail-closed 或临时绕过受管作用域解决生产故障；应恢复正确插件代际或回滚到上一份已经验证的 Runtime 配置。详细配置与 review 路径见 `doc/security_runtime_external_plugin.md`。
 
 ---
 

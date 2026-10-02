@@ -229,12 +229,7 @@ func (b *OutputBuffer) sendTCP(msg Message, target string) *waiter.ResponseData 
 // ============================================================
 
 func (b *OutputBuffer) Put(msg Message) {
-	b.pullMu.Lock()
-	if len(b.pullQueue) >= b.maxSize {
-		b.pullQueue = b.pullQueue[1:]
-	}
-	b.pullQueue = append(b.pullQueue, msg)
-	b.pullMu.Unlock()
+	b.Record(msg)
 
 	if b.senderEnabled {
 		minIdx := 0
@@ -249,6 +244,18 @@ func (b *OutputBuffer) Put(msg Message) {
 		atomic.AddInt32(&b.queueLen[minIdx], 1)
 		b.senderQueues[minIdx] <- msg
 	}
+}
+
+// Record keeps an approved operation visible to PullApproved without handing
+// it to the legacy Sender. Runtime-backed transports call this after their
+// shared OperationExecutor has already performed the single backend effect.
+func (b *OutputBuffer) Record(msg Message) {
+	b.pullMu.Lock()
+	if len(b.pullQueue) >= b.maxSize {
+		b.pullQueue = b.pullQueue[1:]
+	}
+	b.pullQueue = append(b.pullQueue, msg)
+	b.pullMu.Unlock()
 }
 
 func (b *OutputBuffer) Pull() []Message {

@@ -3,18 +3,21 @@ package security
 import (
 	"Threshold/server/security/upstream"
 	"fmt"
-	"io"
-	"net"
 	"time"
 )
 
 type GenericAdapter struct {
 	router *upstream.Router
-	pools  *upstream.PoolManager
+	sender *Sender
 }
 
 func NewGenericAdapter(router *upstream.Router, pools *upstream.PoolManager) *GenericAdapter {
-	return &GenericAdapter{router: router, pools: pools}
+	return &GenericAdapter{router: router, sender: NewSender(pools)}
+}
+
+func (a *GenericAdapter) withSender(sender *Sender) *GenericAdapter {
+	a.sender = sender
+	return a
 }
 
 func (a *GenericAdapter) Name() string { return "generic" }
@@ -37,30 +40,9 @@ func (a *GenericAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 		return &ForwardResponse{Err: fmt.Errorf("resolve target: %w", err)}
 	}
 
-	conn, _, err := a.pools.Get(app.ID)
+	response, err := a.sender.RoundTripOpaque(app.ID, req.RawPayload, 10*time.Second)
 	if err != nil {
-		return &ForwardResponse{Err: fmt.Errorf("pool get: %w", err)}
+		return &ForwardResponse{Err: err}
 	}
-
-	if _, err := conn.Write(req.RawPayload); err != nil {
-		conn.Close()
-		return &ForwardResponse{Err: fmt.Errorf("write: %w", err)}
-	}
-
-	// half-close 写端
-	if tc, ok := conn.(*net.TCPConn); ok {
-		tc.CloseWrite()
-	}
-
-	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	resp, err := io.ReadAll(io.LimitReader(conn, 10<<20+1))
-	if err != nil && len(resp) == 0 {
-		conn.Close()
-		return &ForwardResponse{Err: fmt.Errorf("read: %w", err)}
-	}
-
-	// 不复用连接，直接关闭（见函数注释）
-	conn.Close()
-
-	return &ForwardResponse{Payload: resp}
+	return &ForwardResponse{Payload: response}
 }

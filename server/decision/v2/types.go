@@ -9,6 +9,7 @@ type RiskFactor struct {
 	Weight    float64 `json:"weight"`    // 权重
 	Weighted  float64 `json:"weighted"`  // Score * Weight
 	Triggered bool    `json:"triggered"` // 是否触发
+	Available bool    `json:"available"` // 数据是否足够；正常分值为零仍然属于有效证据
 	Detail    string  `json:"detail"`    // 可读描述
 }
 
@@ -59,13 +60,17 @@ type FactorConfig struct {
 
 // EngineConfig 整体引擎配置
 type EngineConfig struct {
-	Decision DecisionConfig `yaml:"decision"`
-	Factors  []FactorConfig `yaml:"factors"`
+	Decision              DecisionConfig `yaml:"decision"`
+	Factors               []FactorConfig `yaml:"factors"`
+	DeleteThreshold       int            `yaml:"delete_threshold"`
+	LoginFailureThreshold int            `yaml:"login_failure_threshold"`
 }
 
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
-		Decision: DefaultDecisionConfig(),
+		Decision:              DefaultDecisionConfig(),
+		DeleteThreshold:       3,
+		LoginFailureThreshold: 5,
 		Factors: []FactorConfig{
 			{Name: "off_hours", Weight: 0.15, Enable: true},
 			{Name: "write_ratio", Weight: 0.15, Enable: true},

@@ -1,0 +1,37 @@
+syntax = "proto3";
+package proxy;
+option go_package = "Threshold/pkg/proto/pb";
+
+// Administrative posture control. Requires the same admin token as App APIs.
+service PortraitControl {
+  rpc ListPostures(PortraitListRequest) returns (PortraitListResponse);
+  rpc ClearPosture(PortraitClearRequest) returns (PortraitPosture);
+}
+message PortraitListRequest { string token = 1; }
+message PortraitPosture {
+  string scope = 1;
+  string subject = 2;
+  bool blocked = 3;
+  string rule_id = 4;
+  string reason = 5;
+  string action = 6;
+  uint64 generation = 7;
+  int64 updated_at_ms = 8;
+  int64 expires_at_ms = 9;
+  string connection_id = 10;
+}
+message PortraitListResponse {
+  repeated PortraitPosture postures = 1;
+  uint64 accepted = 2;
+  uint64 processed = 3;
+  uint64 overflow = 4;
+  uint64 failures = 5;
+  int32 queue_depth = 6;
+  uint64 max_queue_lag_ms = 7;
+}
+message PortraitClearRequest {
+  string token = 1;
+  string scope = 2;
+  string subject = 3;
+  uint64 expected_generation = 4;
+}

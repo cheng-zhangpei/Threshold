@@ -1,6 +1,7 @@
 package config
 
 import (
+	decisionv2 "Threshold/server/decision/v2"
 	"fmt"
 	"log"
 	"os"
@@ -50,6 +51,7 @@ type DirectConnectConfig struct {
 	ListenAddr string `yaml:"listen_addr"`
 	CertFile   string `yaml:"cert_file"`
 	KeyFile    string `yaml:"key_file"`
+	CACertFile string `yaml:"ca_cert_file"`
 
 	MaxConns    int    `yaml:"max_conns"`
 	MaxPerHost  int    `yaml:"max_per_host"`
@@ -91,9 +93,10 @@ type OutputConfig struct {
 }
 
 type GRPCConfig struct {
-	ListenAddr string `yaml:"listen_addr"`
-	RateLimit  int    `yaml:"rate_limit"`
-	BucketSize int    `yaml:"bucket_size"`
+	ListenAddr string       `yaml:"listen_addr"`
+	RateLimit  int          `yaml:"rate_limit"`
+	BucketSize int          `yaml:"bucket_size"`
+	DynamicKey DynKeyConfig `yaml:"dynamic_key"`
 }
 
 type DispatchConfig struct {
@@ -131,9 +134,16 @@ type DimensionPolicy struct {
 }
 
 type PortraitConfig struct {
-	Enable       bool   `yaml:"enable"`
-	DBPath       string `yaml:"db_path"`
-	HistoryLimit int    `yaml:"history_limit"`
+	Enable          bool                    `yaml:"enable"`
+	Engine          string                  `yaml:"engine"`
+	QueueSize       int                     `yaml:"queue_size"`
+	DBPath          string                  `yaml:"db_path"`
+	HistoryLimit    int                     `yaml:"history_limit"`
+	WindowSeconds   int                     `yaml:"window_seconds"`
+	BlockTTLSeconds int                     `yaml:"block_ttl_seconds"`
+	MaxSubjects     int                     `yaml:"max_subjects"`
+	MaxWindowEvents int                     `yaml:"max_window_events"`
+	Algorithm       decisionv2.EngineConfig `yaml:"algorithm"`
 }
 
 type AlertConfig struct {
@@ -176,6 +186,13 @@ func LoadServerConfig(path string) (*ServerConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseServerConfig(data)
+}
+
+// ParseServerConfig parses a complete server YAML document from memory. The
+// control plane uses this entry point so an administrator submits immutable
+// configuration content rather than a path that only exists on one node.
+func ParseServerConfig(data []byte) (*ServerConfig, error) {
 	cfg := DefaultServerConfig()
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
@@ -183,7 +200,36 @@ func LoadServerConfig(path string) (*ServerConfig, error) {
 	if err := ValidateDistributedConfig(cfg.Distributed); err != nil {
 		return nil, fmt.Errorf("distributed config: %w", err)
 	}
+	if err := ValidatePortraitConfig(cfg.Portrait); err != nil {
+		return nil, fmt.Errorf("portrait config: %w", err)
+	}
 	return cfg, nil
+}
+
+// ValidatePortraitConfig keeps engine selection explicit. Silently accepting
+// an unknown engine could unexpectedly weaken request admission.
+func ValidatePortraitConfig(cfg PortraitConfig) error {
+	if !cfg.Enable {
+		return nil
+	}
+	switch cfg.Engine {
+	case "legacy", "v2":
+	default:
+		return fmt.Errorf("engine must be legacy or v2, got %q", cfg.Engine)
+	}
+	if cfg.QueueSize <= 0 {
+		return fmt.Errorf("queue_size must be positive, got %d", cfg.QueueSize)
+	}
+	if cfg.HistoryLimit < 1 || cfg.HistoryLimit > 50 {
+		return fmt.Errorf("history_limit must be in [1,50]")
+	}
+	if cfg.WindowSeconds <= 0 || cfg.BlockTTLSeconds <= 0 || cfg.MaxSubjects <= 0 || cfg.MaxWindowEvents <= 0 {
+		return fmt.Errorf("window, TTL and resource budgets must be positive")
+	}
+	if err := decisionv2.ValidateConfig(cfg.Algorithm); err != nil {
+		return err
+	}
+	return nil
 }
 
 // ValidateDistributedConfig 校验当前单 Region 兼容层真正支持的配置范围。
@@ -222,6 +268,12 @@ func DefaultServerConfig() *ServerConfig {
 			ListenAddr: ":50051",
 			RateLimit:  1000,
 			BucketSize: 2000,
+			DynamicKey: DynKeyConfig{
+				Enabled:          false,
+				RotationSeconds:  60,
+				ToleranceBuckets: 1,
+				MasterSecretEnv:  "THRESHOLD_MASTER_SECRET",
+			},
 		},
 		Router: RouterConfig{
 			Enabled:           true,
@@ -246,7 +298,11 @@ func DefaultServerConfig() *ServerConfig {
 			MatchMode: "standard",
 		},
 		Portrait: PortraitConfig{
+			WindowSeconds: 60, BlockTTLSeconds: 900, MaxSubjects: 10000, MaxWindowEvents: 4096,
+			Algorithm:    decisionv2.DefaultEngineConfig(),
 			Enable:       true,
+			Engine:       "v2",
+			QueueSize:    4096,
 			DBPath:       "data/portrait.db",
 			HistoryLimit: 10,
 		},
@@ -269,6 +325,7 @@ func DefaultServerConfig() *ServerConfig {
 			ListenAddr:          ":9999",
 			CertFile:            "certs/server.crt",
 			KeyFile:             "certs/server.key",
+			CACertFile:          "./data/ca/ca.crt",
 			MaxConns:            1000,
 			MaxPerHost:          20,
 			MaxLifetime:         "30m",

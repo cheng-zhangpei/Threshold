@@ -181,3 +181,53 @@ func TestMTLS_Handshake(t *testing.T) {
 		t.Fatal("expected peer certificates")
 	}
 }
+
+func TestServerAuthenticatedTLSHandshakeWithoutClientCertificate(t *testing.T) {
+	dir := t.TempDir()
+	ca, err := InitCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverBundle, err := ca.IssueCert(CertRequest{Type: CertTypeServer, Hosts: []string{"127.0.0.1"}}, filepath.Join(dir, "certs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTLS, err := ServerTLSConfig(serverBundle.CertPath, serverBundle.KeyPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverTLS.ClientAuth != tls.NoClientCert {
+		t.Fatalf("server unexpectedly requests a client certificate: %v", serverTLS.ClientAuth)
+	}
+	clientTLS, err := ClientTLSConfig("", "", ca.CertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", serverTLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan error, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr == nil {
+			defer conn.Close()
+			_, acceptErr = conn.Write([]byte{1})
+		}
+		accepted <- acceptErr
+	}()
+	conn, err := tls.Dial("tcp", ln.Addr().String(), clientTLS)
+	if err != nil {
+		t.Fatalf("CA-only TLS client failed: %v", err)
+	}
+	defer conn.Close()
+	var one [1]byte
+	if _, err := conn.Read(one[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-accepted; err != nil {
+		t.Fatal(err)
+	}
+}

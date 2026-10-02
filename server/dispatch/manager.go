@@ -20,8 +20,14 @@ import (
 type DispatchTask struct {
 	Parsed    *types.ParsedRequest
 	Risk      types.RiskLevel
+	Context   *types.ConnectionContext
+	History   []*types.ConnectionSummary
 	ResultCh  chan *types.Decision
 	RequestID string
+	// DecisionOnly prevents an allowed decision from reaching the legacy
+	// OutputBuffer sender. Its zero value preserves the historical publish
+	// behavior for persisted and directly constructed tasks.
+	DecisionOnly bool
 }
 
 // Dispatcher 接口（Router 依赖此接口入队）
@@ -150,18 +156,51 @@ func (dm *DispatchManager) nextOverflowKey() string {
 // Enqueue
 // ============================================================
 func (dm *DispatchManager) Enqueue(parsed *types.ParsedRequest, riskLevel types.RiskLevel, reqID string) *types.Decision {
+	return dm.enqueue(parsed, riskLevel, reqID, false, nil, nil)
+}
+
+// EnqueueContext evaluates against the authenticated connection's accumulated
+// events and persisted history. The original Enqueue remains for compatibility
+// with callers that only have a standalone request.
+func (dm *DispatchManager) EnqueueContext(parsed *types.ParsedRequest, riskLevel types.RiskLevel, reqID string, connCtx *types.ConnectionContext, history []*types.ConnectionSummary) *types.Decision {
+	return dm.enqueue(parsed, riskLevel, reqID, false, connCtx, history)
+}
+
+// Decide runs the legacy portrait/risk decision without publishing an allowed
+// request to OutputBuffer. It is used before the shared Security Runtime path
+// so one logical operation cannot be sent to the backend twice.
+func (dm *DispatchManager) Decide(parsed *types.ParsedRequest, riskLevel types.RiskLevel) *types.Decision {
+	return dm.enqueue(parsed, riskLevel, "", true, nil, nil)
+}
+
+// DecideContext is the Runtime-backed equivalent of EnqueueContext. It runs
+// admission only; an allowed request is executed exactly once by Runtime.
+func (dm *DispatchManager) DecideContext(parsed *types.ParsedRequest, riskLevel types.RiskLevel, connCtx *types.ConnectionContext, history []*types.ConnectionSummary) *types.Decision {
+	return dm.enqueue(parsed, riskLevel, "", true, connCtx, history)
+}
+
+func (dm *DispatchManager) enqueue(parsed *types.ParsedRequest, riskLevel types.RiskLevel, reqID string, decisionOnly bool, connCtx *types.ConnectionContext, history []*types.ConnectionSummary) *types.Decision {
 	resultCh := make(chan *types.Decision, 1)
 	task := DispatchTask{
-		Parsed:    parsed,
-		Risk:      riskLevel,
-		ResultCh:  resultCh,
-		RequestID: reqID, // 传递 RequestID
+		Parsed:       parsed,
+		Risk:         riskLevel,
+		Context:      connCtx,
+		History:      history,
+		ResultCh:     resultCh,
+		RequestID:    reqID, // 传递 RequestID
+		DecisionOnly: decisionOnly,
 	}
 
 	select {
 	case dm.queue <- task:
 		// 入队成功，等待 Worker 处理
 	default:
+		// A decision-only task is tied to a live Runtime request. Persisting it
+		// would lose that execution context and could later resurrect it as a
+		// legacy backend send, so overload fails closed and remains retryable.
+		if decisionOnly {
+			return &types.Decision{Action: types.THROTTLE, Reason: "decision queue full"}
+		}
 		// 队列满，溢出到存储
 		key := dm.nextOverflowKey()
 		dm.pendingMu.Lock()
@@ -290,6 +329,8 @@ func (dm *DispatchManager) reloadFromStorage() {
 			resultCh = make(chan *types.Decision, 1)
 		}
 
+		// OverflowTask predates the effect split; its zero-value DecisionOnly
+		// keeps the historical publish behavior.
 		task := DispatchTask{Parsed: rt.Parsed, Risk: rt.Risk, ResultCh: resultCh}
 		select {
 		case dm.queue <- task:

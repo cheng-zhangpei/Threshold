@@ -4,17 +4,21 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"Threshold/pkg/config"
+	"Threshold/pkg/dynkey"
 	pb "Threshold/pkg/proto/pb"
 	"Threshold/pkg/reload"
 	"Threshold/pkg/types"
 	"Threshold/pkg/waiter"
 	"Threshold/server/admin"
 	"Threshold/server/alert"
+	"Threshold/server/controlplane"
 	"Threshold/server/decision"
 	"Threshold/server/dispatch"
 	"Threshold/server/fingerprint"
@@ -23,6 +27,7 @@ import (
 	router_v1 "Threshold/server/router/router_v1"
 	"Threshold/server/router/router_v2"
 	"Threshold/server/security"
+	"Threshold/server/security/upstream"
 	"Threshold/server/token"
 
 	"google.golang.org/grpc/codes"
@@ -36,12 +41,13 @@ type Handler struct {
 	connections map[string]*types.ConnectionContext
 
 	fpTree     *fingerprint.Tree
-	engine     *decision.Engine
+	engine     decision.Evaluator
 	r          *router_v1.Router
 	r2         *router_v2.Router
 	outputBuf  *output.OutputBuffer
 	alertQueue *alert.AlertQueue
 	portrait   *portrait.Store
+	analyzer   *decision.AsyncAnalyzer
 	waiter     *waiter.Waiter
 	notifySubs sync.Map
 	dm         *dispatch.DispatchManager
@@ -49,14 +55,19 @@ type Handler struct {
 	AdminStore *admin.Store
 	TokenStore *token.Store
 
-	runtime  security.Runtime
-	cfgPath  string
-	reloader *reload.GlobalReloader
+	runtime       security.Runtime
+	executor      *security.OperationExecutor
+	runtimeConfig *controlplane.RuntimeConfigManager
+	dynamicKey    *dynkey.Manager
+	cfgPath       string
+	reloader      *reload.GlobalReloader
+	connectionSeq atomic.Uint64
+	requestSeq    atomic.Uint64
 }
 
 func NewHandler(
 	fpTree *fingerprint.Tree,
-	engine *decision.Engine,
+	engine decision.Evaluator,
 	r *router_v1.Router,
 	r2 *router_v2.Router,
 	outputBuf *output.OutputBuffer,
@@ -85,8 +96,27 @@ func NewHandler(
 		AdminStore:  AdminStore,
 		TokenStore:  TokenStore,
 		runtime:     rt,
+		executor:    security.NewOperationExecutor(rt),
 		cfgPath:     cfgPath,
+		reloader:    reloader,
 	}
+}
+
+// SetRuntimeConfigManager attaches the versioned control-plane resource after
+// the Handler's legacy dependencies have been assembled.
+func (h *Handler) SetRuntimeConfigManager(manager *controlplane.RuntimeConfigManager) {
+	h.runtimeConfig = manager
+}
+
+// SetDynamicKeyManager enables application-layer client authentication for
+// Mode1/Mode2. The gRPC TLS layer authenticates the server; this proof binds
+// the client device and requested target without requiring a client certificate.
+func (h *Handler) SetDynamicKeyManager(manager *dynkey.Manager) {
+	h.dynamicKey = manager
+}
+
+func (h *Handler) SetPortraitAnalyzer(analyzer *decision.AsyncAnalyzer) {
+	h.analyzer = analyzer
 }
 
 // ============================================================
@@ -96,6 +126,24 @@ func (h *Handler) EstablishConnection(ctx context.Context, req *pb.ConnectionIni
 	log.Printf("EstablishConnection called")
 	if req.UserId == "" || req.DeviceUuid == "" {
 		return &pb.ConnectionAck{Accepted: false, Reason: "missing user_id or device_uuid"}, nil
+	}
+	if h.dynamicKey != nil {
+		facts := dynkey.ConnectionFacts{
+			UserID: req.UserId, DeviceUUID: req.DeviceUuid, IP: req.Ip,
+			OSType: req.OsType, Timestamp: req.Timestamp,
+			Protocol: req.Protocol, TargetAddr: req.TargetAddr,
+		}
+		if req.AuthMode != dynkey.ConnectionAuthMode || req.AuthVersion != dynkey.ConnectionAuthVersion ||
+			!h.dynamicKey.VerifyConnection(facts, req.AuthNonce, req.AuthToken) {
+			log.Printf("[AUTH] dynamic-key rejection: device=%q target=%q", req.DeviceUuid, req.TargetAddr)
+			return &pb.ConnectionAck{Accepted: false, Reason: "dynamic key authentication failed"}, nil
+		}
+	}
+	if h.portrait != nil && h.portrait.IsBlacklisted(req.DeviceUuid) {
+		return &pb.ConnectionAck{Accepted: false, Reason: "device is administratively blacklisted"}, nil
+	}
+	if posture, blocked := h.analyzer.Blocked(req.UserId, req.DeviceUuid); blocked {
+		return &pb.ConnectionAck{Accepted: false, Reason: "portrait posture blocked: " + posture.Reason}, nil
 	}
 	protocol := req.Protocol
 	if protocol == "" {
@@ -122,10 +170,14 @@ func (h *Handler) EstablishConnection(ctx context.Context, req *pb.ConnectionIni
 	}
 
 	log.Printf("[UnBlocked] device registered: %s", connIP)
-	connID := fmt.Sprintf("conn-%s-%d", req.DeviceUuid[:8], time.Now().UnixMilli())
+	devicePrefix := req.DeviceUuid
+	if len(devicePrefix) > 8 {
+		devicePrefix = devicePrefix[:8]
+	}
+	connID := fmt.Sprintf("conn-%s-%d-%d", devicePrefix, time.Now().UnixMilli(), h.connectionSeq.Add(1))
 	connCtx := &types.ConnectionContext{
 		ConnectionID: connID, UserID: req.UserId, DeviceUUID: req.DeviceUuid,
-		ConnectedAt: time.UnixMilli(req.Timestamp), IP: req.Ip, Protocol: protocol, TargetAddr: req.TargetAddr,
+		ConnectedAt: time.UnixMilli(req.Timestamp), IP: req.Ip, OSType: req.OsType, Protocol: protocol, TargetAddr: req.TargetAddr,
 	}
 	log.Printf("[ESTABLISH] targetAddr:%s", req.TargetAddr)
 	h.mu.Lock()
@@ -157,6 +209,28 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 			})
 			continue
 		}
+		if h.portrait != nil && h.portrait.IsBlacklisted(connCtx.DeviceUUID) {
+			_ = stream.Send(&pb.ProxyResponse{ConnectionId: req.ConnectionId, Status: pb.Status_BLOCKED, Reason: "device is administratively blacklisted"})
+			continue
+		}
+		if posture, blocked := h.analyzer.Blocked(connCtx.UserID, connCtx.DeviceUUID); blocked {
+			_ = stream.Send(&pb.ProxyResponse{ConnectionId: req.ConnectionId, Status: pb.Status_BLOCKED, Reason: "portrait posture blocked: " + posture.Reason})
+			continue
+		}
+		// A ProxyStream frame belongs to the authenticated connection context.
+		// Per-frame identity is compatibility metadata only and must never switch
+		// the device or user after EstablishConnection has admitted the session.
+		if (req.DeviceUuid != "" && req.DeviceUuid != connCtx.DeviceUUID) ||
+			(req.UserId != "" && req.UserId != connCtx.UserID) {
+			_ = stream.Send(&pb.ProxyResponse{
+				ConnectionId: req.ConnectionId,
+				Status:       pb.Status_BLOCKED,
+				Reason:       "stream identity does not match authenticated connection",
+			})
+			continue
+		}
+		req.DeviceUuid = connCtx.DeviceUUID
+		req.UserId = connCtx.UserID
 
 		// ----- 1. 解析请求 -----
 		var parsed *types.ParsedRequest
@@ -171,6 +245,14 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 				})
 				continue
 			}
+			if connCtx.TargetAddr != "" {
+				parsed.TargetAddr = connCtx.TargetAddr
+			}
+			// Legacy HTTP forwarding also receives authoritative identity headers;
+			// client-supplied values cannot impersonate another admitted device.
+			parsed.Headers["X-Proxy-UUID"] = connCtx.DeviceUUID
+			parsed.Headers["X-Proxy-IP"] = connCtx.IP
+			parsed.Headers["X-Proxy-OS"] = connCtx.OSType
 		} else {
 			parsed = &types.ParsedRequest{
 				ConnectionID: req.ConnectionId,
@@ -206,16 +288,81 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 			}
 			riskLevel = h.r2.Classify(parsed)
 		}
+		if connCtx.Protocol == "http" { h.analyzer.ObserveOperation(connCtx, parsed, riskLevel) }
 
-		// ----- 3. 生成请求 ID 并注册 Waiter -----
-		reqID := fmt.Sprintf("%s-%d", req.ConnectionId, time.Now().UnixNano())
+		// Runtime-enabled Mode2 shares the same effectful business path as the
+		// Mode3 framed listener. The legacy risk pipeline remains a pre-effect
+		// admission step, but must not also publish to OutputBuffer's Sender.
+		if h.runtime != nil {
+			decisionResult := &types.Decision{Action: types.ALLOW, Reason: "L0 direct pass", RuleID: "L0"}
+			if decisionResult == nil {
+				_ = stream.Send(&pb.ProxyResponse{
+					ConnectionId: parsed.ConnectionID,
+					Status:       pb.Status_RATE_LIMITED,
+					Reason:       "dispatch failed",
+				})
+				continue
+			}
+			if decisionResult.Action == types.THROTTLE {
+				_ = stream.Send(&pb.ProxyResponse{
+					ConnectionId: parsed.ConnectionID,
+					Status:       pb.Status_RATE_LIMITED,
+					Reason:       decisionResult.Reason,
+				})
+				continue
+			}
+			if !isEffectAllowedDecision(decisionResult) {
+				_ = stream.Send(&pb.ProxyResponse{
+					ConnectionId: parsed.ConnectionID,
+					Status:       pb.Status_BLOCKED,
+					Reason:       decisionResult.Reason,
+				})
+				continue
+			}
+
+			result := h.executor.Execute(&security.ForwardRequest{
+				ConnID:     req.ConnectionId,
+				DeviceUUID: req.DeviceUuid,
+				Target:     connCtx.TargetAddr,
+				RawPayload: req.RawHttpRequest,
+			})
+			switch result.Status {
+			case security.OperationOK:
+				// Preserve PullApproved observability without scheduling a second
+				// backend request through the legacy Sender.
+				if h.outputBuf != nil {
+					h.outputBuf.Record(output.Message{Request: parsed, Decision: decisionResult})
+				}
+				_ = stream.Send(&pb.ProxyResponse{
+					ConnectionId:    req.ConnectionId,
+					Status:          pb.Status_OK,
+					RawHttpResponse: result.Payload,
+				})
+			case security.OperationDenied:
+				_ = stream.Send(&pb.ProxyResponse{
+					ConnectionId: req.ConnectionId,
+					Status:       pb.Status_BLOCKED,
+					Reason:       result.Err.Error(),
+				})
+			default:
+				_ = stream.Send(&pb.ProxyResponse{
+					ConnectionId: req.ConnectionId,
+					Status:       pb.Status_RATE_LIMITED,
+					Reason:       result.Err.Error(),
+				})
+			}
+			continue
+		}
+
+		// ----- 3. 生成请求 ID 并注册 Waiter（legacy no-Runtime path） -----
+		reqID := fmt.Sprintf("%s-%d", req.ConnectionId, h.requestSeq.Add(1))
 		respCh := h.waiter.Register(reqID)
 		defer h.waiter.Unregister(reqID)
 
 		var decisionResult *types.Decision
 
 		// ----- 4. 决策与分发 -----
-		if riskLevel == types.L0 {
+		if h.dm == nil && riskLevel == types.L0 {
 			// L0 直传，不入队
 			decisionResult = &types.Decision{
 				Action: types.ALLOW,
@@ -228,11 +375,11 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 				Decision:  decisionResult,
 				RequestID: reqID,
 			})
-		} else {
+		} else if h.dm != nil {
 			// L1-L3 交给 DispatchManager 异步处理（内部决策 + 放入 OutputBuffer/AlertQueue）
 			// 注意：Enqueue 会阻塞等待 Worker 决策完成并返回 decisionResult
 			// Worker 会将消息（含 RequestID）放入 OutputBuffer，最终由 Sender 通过 Waiter 回传响应
-			decisionResult = h.dm.Enqueue(parsed, riskLevel, reqID)
+			decisionResult = h.dm.EnqueueContext(parsed, riskLevel, reqID, connCtx, nil)
 			if decisionResult == nil {
 				stream.Send(&pb.ProxyResponse{
 					ConnectionId: parsed.ConnectionID,
@@ -242,45 +389,12 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 				continue
 			}
 			// Worker 已经将消息放入 OutputBuffer/AlertQueue，这里不需要再放
-		}
-
-		// ----- 4.5 Security Runtime 转发（如果启用） -----
-		if h.runtime != nil && decisionResult.Action == types.ALLOW {
-			connID := fmt.Sprintf("grpc-%s-%d", req.DeviceUuid, time.Now().UnixNano())
-			resp := h.runtime.Process(&security.ForwardRequest{
-				ConnID:     connID,
-				DeviceUUID: req.DeviceUuid,
-				Target:     connCtx.TargetAddr,
-				RawPayload: req.RawHttpRequest,
-			})
-			if resp.Err != nil {
-				if isRuntimeDeny(resp.Err) {
-					stream.Send(&pb.ProxyResponse{
-						ConnectionId: req.ConnectionId,
-						Status:       pb.Status_BLOCKED,
-						Reason:       resp.Err.Error(),
-					})
-				} else {
-					stream.Send(&pb.ProxyResponse{
-						ConnectionId: req.ConnectionId,
-						Status:       pb.Status_RATE_LIMITED,
-						Reason:       resp.Err.Error(),
-					})
-				}
-				continue
-			}
-			stream.Send(&pb.ProxyResponse{
-				ConnectionId:    req.ConnectionId,
-				Status:          pb.Status_OK,
-				RawHttpResponse: resp.Payload,
-			})
-			continue
+		} else {
+			decisionResult = &types.Decision{Action: types.THROTTLE, Reason: "dispatch unavailable", RuleID: "DISPATCH_UNAVAILABLE"}
 		}
 
 		// ----- 5. 阻断处理（不需要等待后端响应） -----
-		if decisionResult.Action == types.BLOCK ||
-			decisionResult.Action == types.BLOCK_DEVICE ||
-			decisionResult.Action == types.BLACKLIST_DEVICE {
+		if isBlockingDecision(decisionResult) {
 			stream.Send(&pb.ProxyResponse{
 				ConnectionId: parsed.ConnectionID,
 				Status:       pb.Status_BLOCKED,
@@ -319,6 +433,20 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 	}
 }
 
+func isBlockingDecision(decision *types.Decision) bool {
+	if decision == nil {
+		return false
+	}
+	return !decision.Action.AllowsEffect()
+}
+
+func isEffectAllowedDecision(decision *types.Decision) bool {
+	if decision == nil {
+		return false
+	}
+	return decision.Action.AllowsEffect()
+}
+
 // ============================================================
 // CloseConnection
 // ============================================================
@@ -334,9 +462,17 @@ func (h *Handler) CloseConnection(ctx context.Context, req *pb.ConnectionClose) 
 		return &pb.CloseAck{Success: false}, nil
 	}
 
-	// Update portrait: extract summary + aggregate profile
-	if err := h.portrait.OnConnectionClose(connCtx); err != nil {
-		log.Printf("[PORTRAIT] failed to update on close: %v", err)
+	// Portrait is optional in the deployment configuration. Closing a valid
+	// Mode1/Mode2 connection must not turn into an internal RPC failure merely
+	// because the optional portrait store is disabled.
+	if h.portrait != nil {
+		if h.analyzer != nil {
+			h.analyzer.ObserveConnectionClosed(connCtx)
+		} else if summary, err := h.portrait.RecordConnection(connCtx); err != nil {
+			log.Printf("[PORTRAIT] failed to update on close: %v", err)
+		} else if observer, ok := h.engine.(decision.ConnectionObserver); ok {
+			observer.ObserveConnection(summary)
+		}
 	}
 
 	return &pb.CloseAck{Success: true}, nil
@@ -567,33 +703,43 @@ func (h *Handler) ListDevices(ctx context.Context, req *pb.ListDevicesRequest) (
 // ReloadSecurityRuntime: 动态重载安全运行时配置
 // ============================================================
 func (h *Handler) ReloadSecurityRuntime(ctx context.Context, req *pb.ReloadSecurityRuntimeRequest) (*pb.ReloadSecurityRuntimeResponse, error) {
+	if err := h.validateAdminToken(req.GetToken()); err != nil {
+		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: err.Error()}, nil
+	}
 	if h.runtime == nil {
 		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: "security runtime not enabled"}, nil
 	}
-
-	cfgPath := req.ConfigPath
-	if cfgPath == "" {
-		cfgPath = h.cfgPath
-	}
-	if cfgPath == "" {
-		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: "no config path"}, nil
+	if h.runtimeConfig == nil {
+		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: "runtime control plane not initialized"}, nil
 	}
 
-	cfg, err := config.LoadServerConfig(cfgPath)
+	raw := req.GetConfigYaml()
+	source := "submitted content"
+	if len(raw) == 0 {
+		cfgPath := req.GetConfigPath()
+		if cfgPath == "" {
+			cfgPath = h.cfgPath
+		}
+		if cfgPath == "" {
+			return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: "config_yaml or config_path is required"}, nil
+		}
+		var err error
+		raw, err = os.ReadFile(cfgPath)
+		if err != nil {
+			return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: fmt.Sprintf("read config: %v", err)}, nil
+		}
+		source = cfgPath
+	}
+
+	snapshot, err := h.runtimeConfig.Apply(ctx, req.GetExpectedVersion(), raw)
 	if err != nil {
-		log.Printf("[RELOAD] load config %s: %v", cfgPath, err)
-		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: fmt.Sprintf("load config: %v", err)}, nil
+		log.Printf("[control_plane] runtime config rejected: source=%s expected_version=%d err=%v", source, req.GetExpectedVersion(), err)
+		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: err.Error()}, nil
 	}
-
-	rtCfg := cfg.SecurityRuntime.ToSecurityRuntimeConfig()
-	if err := h.runtime.Reload(rtCfg); err != nil {
-		log.Printf("[RELOAD] runtime reload: %v", err)
-		return &pb.ReloadSecurityRuntimeResponse{Success: false, Reason: fmt.Sprintf("reload: %v", err)}, nil
-	}
-
-	now := time.Now().UnixMilli()
-	logReloadConfig(cfgPath, &cfg.SecurityRuntime)
-	return &pb.ReloadSecurityRuntimeResponse{Success: true, ReloadedAt: now}, nil
+	log.Printf("[control_plane] runtime config applied: source=%s version=%d sha256=%s", source, snapshot.Version, snapshot.SHA256)
+	return &pb.ReloadSecurityRuntimeResponse{
+		Success: true, ReloadedAt: snapshot.AppliedAt, Version: snapshot.Version, ConfigSha256: snapshot.SHA256,
+	}, nil
 }
 
 // GetSecurityRuntimeStatus 返回可安全用于管理面的运行时快照。该接口不返回
@@ -606,6 +752,12 @@ func (h *Handler) GetSecurityRuntimeStatus(ctx context.Context, req *pb.GetSecur
 		return &pb.GetSecurityRuntimeStatusResponse{Enabled: false, Reason: "security runtime not enabled"}, nil
 	}
 	response := &pb.GetSecurityRuntimeStatusResponse{Enabled: true}
+	if h.runtimeConfig != nil {
+		snapshot := h.runtimeConfig.Snapshot()
+		response.ConfigVersion = snapshot.Version
+		response.ConfigSha256 = snapshot.SHA256
+		response.ConfigAppliedAt = snapshot.AppliedAt
+	}
 	if aware, ok := h.runtime.(security.SidecarAware); ok {
 		for _, item := range aware.Sidecars() {
 			response.Sidecars = append(response.Sidecars, &pb.RuntimeSidecarStatus{
@@ -624,6 +776,131 @@ func (h *Handler) GetSecurityRuntimeStatus(ctx context.Context, req *pb.GetSecur
 		}
 	}
 	return response, nil
+}
+
+// GetApp returns one application routing resource from the currently applied
+// Runtime generation.
+func (h *Handler) GetApp(ctx context.Context, req *pb.GetAppRequest) (*pb.GetAppResponse, error) {
+	if err := h.validateAdminToken(req.GetToken()); err != nil {
+		return &pb.GetAppResponse{Reason: err.Error()}, nil
+	}
+	if h.runtimeConfig == nil {
+		return &pb.GetAppResponse{Reason: "runtime control plane not initialized"}, nil
+	}
+	app, snapshot, found, err := h.runtimeConfig.GetApp(req.GetId())
+	if err != nil {
+		return &pb.GetAppResponse{Reason: err.Error()}, nil
+	}
+	response := &pb.GetAppResponse{Found: found, Version: snapshot.Version}
+	if found {
+		response.App = appToProto(app)
+	} else {
+		response.Reason = fmt.Sprintf("app %q not found", req.GetId())
+	}
+	return response, nil
+}
+
+// ListApps returns a stable snapshot from one Runtime generation.
+func (h *Handler) ListApps(ctx context.Context, req *pb.ListAppsRequest) (*pb.ListAppsResponse, error) {
+	if err := h.validateAdminToken(req.GetToken()); err != nil {
+		return &pb.ListAppsResponse{Reason: err.Error()}, nil
+	}
+	if h.runtimeConfig == nil {
+		return &pb.ListAppsResponse{Reason: "runtime control plane not initialized"}, nil
+	}
+	apps, snapshot, err := h.runtimeConfig.ListApps()
+	if err != nil {
+		return &pb.ListAppsResponse{Reason: err.Error()}, nil
+	}
+	response := &pb.ListAppsResponse{Version: snapshot.Version, Apps: make([]*pb.AppResource, 0, len(apps))}
+	for _, app := range apps {
+		response.Apps = append(response.Apps, appToProto(app))
+	}
+	return response, nil
+}
+
+func (h *Handler) UpsertApp(ctx context.Context, req *pb.UpsertAppRequest) (*pb.AppMutationResponse, error) {
+	if err := h.validateAdminToken(req.GetToken()); err != nil {
+		return &pb.AppMutationResponse{Reason: err.Error()}, nil
+	}
+	if h.runtimeConfig == nil {
+		return &pb.AppMutationResponse{Reason: "runtime control plane not initialized"}, nil
+	}
+	if req.GetApp() == nil {
+		return &pb.AppMutationResponse{Reason: "app is required"}, nil
+	}
+	snapshot, err := h.runtimeConfig.UpsertApp(ctx, req.GetExpectedVersion(), appFromProto(req.GetApp()))
+	if err != nil {
+		return &pb.AppMutationResponse{Reason: err.Error()}, nil
+	}
+	log.Printf("[control_plane] app upserted: id=%s version=%d", req.GetApp().GetId(), snapshot.Version)
+	return appMutationResponse(snapshot), nil
+}
+
+func (h *Handler) DeleteApp(ctx context.Context, req *pb.DeleteAppRequest) (*pb.AppMutationResponse, error) {
+	if err := h.validateAdminToken(req.GetToken()); err != nil {
+		return &pb.AppMutationResponse{Reason: err.Error()}, nil
+	}
+	if h.runtimeConfig == nil {
+		return &pb.AppMutationResponse{Reason: "runtime control plane not initialized"}, nil
+	}
+	snapshot, err := h.runtimeConfig.DeleteApp(ctx, req.GetExpectedVersion(), req.GetId())
+	if err != nil {
+		return &pb.AppMutationResponse{Reason: err.Error()}, nil
+	}
+	log.Printf("[control_plane] app deleted: id=%s version=%d", req.GetId(), snapshot.Version)
+	return appMutationResponse(snapshot), nil
+}
+
+func (h *Handler) IssueCrossAppToken(ctx context.Context, req *pb.IssueCrossAppTokenRequest) (*pb.IssueCrossAppTokenResponse, error) {
+	if err := h.validateAdminToken(req.GetToken()); err != nil {
+		return &pb.IssueCrossAppTokenResponse{Reason: err.Error()}, nil
+	}
+	if h.runtimeConfig == nil {
+		return &pb.IssueCrossAppTokenResponse{Reason: "runtime control plane not initialized"}, nil
+	}
+	issued, err := h.runtimeConfig.IssueCrossAppToken(req.GetFromApp(), req.GetToApp(), req.GetPath(), req.GetMethod(), time.Now())
+	if err != nil {
+		return &pb.IssueCrossAppTokenResponse{Reason: err.Error()}, nil
+	}
+	log.Printf("[control_plane] cross-app token issued: from=%s to=%s method=%s path=%s config_version=%d expires_at=%d",
+		req.GetFromApp(), req.GetToApp(), req.GetMethod(), req.GetPath(), issued.Version, issued.ExpiresAt)
+	return &pb.IssueCrossAppTokenResponse{
+		Success: true, CrossAppToken: issued.Value, ExpiresAt: issued.ExpiresAt, ConfigVersion: issued.Version,
+	}, nil
+}
+
+func appMutationResponse(snapshot controlplane.RuntimeConfigSnapshot) *pb.AppMutationResponse {
+	return &pb.AppMutationResponse{Success: true, Version: snapshot.Version, ConfigSha256: snapshot.SHA256, AppliedAt: snapshot.AppliedAt}
+}
+
+func appToProto(app upstream.AppConfig) *pb.AppResource {
+	result := &pb.AppResource{
+		Id: app.ID, Domains: append([]string(nil), app.Domains...), Paths: append([]string(nil), app.Paths...),
+		Backends: append([]string(nil), app.Backends...), Subnet: app.Subnet, LbPolicy: app.LBPolicy,
+	}
+	if app.Pool != nil {
+		result.Pool = &pb.AppPoolConfig{
+			LocalAddr: app.Pool.LocalAddr, MaxPerHost: int32(app.Pool.MaxPerHost), MinIdle: int32(app.Pool.MinIdle),
+			MaxLifetime: app.Pool.MaxLifetime, MaxIdle: app.Pool.MaxIdle, CleanupMode: app.Pool.CleanupMode,
+		}
+	}
+	return result
+}
+
+func appFromProto(app *pb.AppResource) upstream.AppConfig {
+	result := upstream.AppConfig{
+		ID: app.GetId(), Domains: append([]string(nil), app.GetDomains()...), Paths: append([]string(nil), app.GetPaths()...),
+		Backends: append([]string(nil), app.GetBackends()...), Subnet: app.GetSubnet(), LBPolicy: app.GetLbPolicy(),
+	}
+	if app.GetPool() != nil {
+		pool := app.GetPool()
+		result.Pool = &upstream.AppPoolConfig{
+			AppID: result.ID, LocalAddr: pool.GetLocalAddr(), MaxPerHost: int(pool.GetMaxPerHost()), MinIdle: int(pool.GetMinIdle()),
+			MaxLifetime: pool.GetMaxLifetime(), MaxIdle: pool.GetMaxIdle(), CleanupMode: pool.GetCleanupMode(),
+		}
+	}
+	return result
 }
 
 func logReloadConfig(cfgPath string, sr *config.SecurityRuntimeConfig) {
@@ -695,13 +972,7 @@ func (h *Handler) ReloadServerConfig(ctx context.Context, req *pb.ReloadServerCo
 // reloadSpecificModules 选择性重载指定模块
 // isRuntimeDeny 判断是否为 Security Runtime 策略拒绝
 func isRuntimeDeny(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "cross-app denied") ||
-		strings.Contains(msg, "route:") ||
-		strings.Contains(msg, "resolve target:")
+	return security.IsPolicyDeny(err)
 }
 
 func (h *Handler) reloadSpecificModules(req *pb.ReloadServerConfigRequest) (*pb.ReloadServerConfigResponse, error) {
@@ -719,13 +990,13 @@ func (h *Handler) reloadSpecificModules(req *pb.ReloadServerConfigRequest) (*pb.
 	for _, mod := range req.Modules {
 		switch mod {
 		case "security_runtime":
-			if h.runtime != nil {
-				if err := h.runtime.Reload(cfg.SecurityRuntime.ToSecurityRuntimeConfig()); err != nil {
-					log.Printf("[RELOAD] security_runtime failed: %v", err)
-					continue
-				}
-				log.Printf("[RELOAD] security_runtime: OK")
-			}
+			// Security Runtime has a dedicated authenticated, versioned write
+			// path. Bypassing it here would change live policy without updating
+			// the durable control-plane version.
+			return &pb.ReloadServerConfigResponse{
+				Success: false,
+				Reason:  "security_runtime must be updated through ReloadSecurityRuntime",
+			}, nil
 		case "router_v2":
 			if h.r2 != nil && cfg.Router.R2Config != "" {
 				if err := h.r2.ReloadFromFile(cfg.Router.R2Config); err != nil {

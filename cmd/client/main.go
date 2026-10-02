@@ -5,6 +5,7 @@ import (
 	"Threshold/client/proxy"
 	"Threshold/client/socks5"
 	client "Threshold/client/utils"
+	"Threshold/pkg/dynkey"
 	"Threshold/pkg/pki"
 	pb "Threshold/pkg/proto/pb"
 	"flag"
@@ -57,6 +58,17 @@ func main() {
 	// ============================================================
 	grpcDialOpts := buildGRPCDialOpts(cfg, deviceUUID)
 
+	var dynamicKey *dynkey.Manager
+	if cfg.DynamicKey.Enabled {
+		dynamicKey, err = dynkey.NewManager(cfg.DynamicKey)
+		if err != nil {
+			log.Fatalf("dynamic-key initialization: %v", err)
+		}
+		defer dynamicKey.Stop()
+		log.Printf("[Mode 1/2] dynamic-key authentication enabled: rotation=%ds tolerance=%d",
+			dynamicKey.RotationSeconds(), dynamicKey.ToleranceBuckets())
+	}
+
 	var grpcClient pb.SecurityProxyClient
 	if cfg.Socks5.Enabled {
 		grpcConn, err := grpc.NewClient(cfg.Proxy.ServerAddr, grpcDialOpts...)
@@ -76,6 +88,7 @@ func main() {
 			UserID:     proxyUserID,
 			OSType:     osType,
 			DialOpts:   grpcDialOpts,
+			DynamicKey: dynamicKey,
 		})
 		go func() {
 			if err := p.Start(); err != nil {
@@ -94,7 +107,9 @@ func main() {
 			osType,
 			localIP,
 			grpcClient,
+			dynamicKey,
 		)
+		defer gateway.Stop()
 		go func() {
 			if err := gateway.Start(); err != nil {
 				log.Fatalf("socks5 (mode 2) error: %v", err)
@@ -113,7 +128,9 @@ func main() {
 	log.Println("Threshold client shutting down...")
 }
 
-// main.go 中替换 buildGRPCDialOpts 函数
+// buildGRPCDialOpts selects the Mode1/Mode2 transport atomically with client
+// authentication: dynamic-key mode uses server-authenticated TLS, while the
+// compatibility path retains mTLS.
 func buildGRPCDialOpts(cfg *configs.ClientConfig, deviceUUID string) []grpc.DialOption {
 	tlsCfg := cfg.TLS
 
@@ -123,25 +140,26 @@ func buildGRPCDialOpts(cfg *configs.ClientConfig, deviceUUID string) []grpc.Dial
 		return []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	}
 
-	// ====== 确定证书路径（严格模式用配置值，宽容模式保持自动检测） ======
+	// Dynamic-key mode needs only the CA that authenticates Threshold. When the
+	// feature is disabled, preserve legacy mTLS so an omitted setting cannot
+	// silently remove client authentication.
 	caCertPath := tlsCfg.CACert
-	clientCertPath := tlsCfg.ClientCert
-	clientKeyPath := tlsCfg.ClientKey
-
-	if clientCertPath == "" {
-		// 自动检测：优先用设备 UUID 命名的证书，其次用默认证书
-		autoCert := fmt.Sprintf("./data/certs/%s.crt", deviceUUID)
-		autoKey := fmt.Sprintf("./data/certs/%s.key", deviceUUID)
-		if _, err := os.Stat(autoCert); err == nil {
-			clientCertPath = autoCert
-			clientKeyPath = autoKey
-		} else {
-			clientCertPath = "./data/certs/client.crt"
-			clientKeyPath = "./data/certs/client.key"
-		}
-	}
 	if caCertPath == "" {
 		caCertPath = "./data/ca/ca.crt"
+	}
+
+	clientCertPath, clientKeyPath := "", ""
+	if !cfg.DynamicKey.Enabled {
+		clientCertPath, clientKeyPath = tlsCfg.ClientCert, tlsCfg.ClientKey
+		if clientCertPath == "" {
+			autoCert := fmt.Sprintf("./data/certs/%s.crt", deviceUUID)
+			autoKey := fmt.Sprintf("./data/certs/%s.key", deviceUUID)
+			if _, statErr := os.Stat(autoCert); statErr == nil {
+				clientCertPath, clientKeyPath = autoCert, autoKey
+			} else {
+				clientCertPath, clientKeyPath = "./data/certs/client.crt", "./data/certs/client.key"
+			}
+		}
 	}
 
 	tlsConfig, err := pki.ClientTLSConfig(clientCertPath, clientKeyPath, caCertPath)
@@ -151,7 +169,11 @@ func buildGRPCDialOpts(cfg *configs.ClientConfig, deviceUUID string) []grpc.Dial
 	}
 
 	if tlsConfig != nil {
-		log.Printf("[Mode 1/2] mTLS enabled (cert=%s, mode=%s)", clientCertPath, tlsCfg.Mode)
+		if cfg.DynamicKey.Enabled {
+			log.Printf("[Mode 1/2] server-authenticated TLS + dynamic-key enabled (ca=%s, mode=%s)", caCertPath, tlsCfg.Mode)
+		} else {
+			log.Printf("[Mode 1/2] legacy mTLS enabled (cert=%s, mode=%s)", clientCertPath, tlsCfg.Mode)
+		}
 		return []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig))}
 	}
 

@@ -141,6 +141,45 @@ func (pm *PoolManager) Put(appID, backend string, conn net.Conn) {
 	cp.pool.Put(backend, conn)
 }
 
+// DialDedicated opens a non-pooled connection for a stateful Stream session.
+// The target must belong to the resolved App; callers cannot use this method
+// as an unrestricted TCP dialer. Local source binding follows the same App
+// pool configuration used by request/response traffic.
+func (pm *PoolManager) DialDedicated(appID, target string, timeout time.Duration) (net.Conn, error) {
+	pm.mu.RLock()
+	cp, ok := pm.clusters[appID]
+	pm.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("no pool for app %q", appID)
+	}
+	allowed := false
+	for _, backend := range cp.selector.Backends() {
+		if backend == target {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, fmt.Errorf("target %q is not a backend of app %q", target, appID)
+	}
+	if timeout <= 0 {
+		timeout = defaultDialTimeout
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	if cp.localAddr != "" {
+		local, err := net.ResolveTCPAddr("tcp", cp.localAddr)
+		if err != nil {
+			return nil, fmt.Errorf("resolve local address %q: %w", cp.localAddr, err)
+		}
+		dialer.LocalAddr = local
+	}
+	conn, err := dialer.Dial("tcp", target)
+	if err != nil {
+		return nil, fmt.Errorf("dial %s/%s: %w", appID, target, err)
+	}
+	return conn, nil
+}
+
 func (pm *PoolManager) Close() {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()

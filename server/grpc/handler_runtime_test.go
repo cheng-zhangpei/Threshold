@@ -1,11 +1,24 @@
 package grpc
 
 import (
+	pb "Threshold/pkg/proto/pb"
 	"Threshold/pkg/types"
 	"Threshold/server/security"
+	"context"
 	"errors"
 	"testing"
 )
+
+func TestReloadSecurityRuntimeRequiresAdminTokenBeforeMutation(t *testing.T) {
+	h := &Handler{}
+	resp, err := h.ReloadSecurityRuntime(context.Background(), &pb.ReloadSecurityRuntimeRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Success || resp.Reason != "token store not initialized" {
+		t.Fatalf("unexpected unauthenticated response: %#v", resp)
+	}
+}
 
 // ============================================================
 // isRuntimeDeny tests

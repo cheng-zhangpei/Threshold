@@ -1,5 +1,13 @@
 user_id: "default-user"
 
+# 与服务端 grpc.dynamic_key 成对启用。启用后 Mode1/Mode2 不再发送客户端
+# 证书，改用单向 TLS 内的连接级 HMAC 证明。
+dynamic_key:
+  enabled: false
+  rotation_seconds: 60
+  tolerance_buckets: 1
+  master_secret_env: "THRESHOLD_MASTER_SECRET"
+
 proxy:
   listen_addr: "127.0.0.1:9091"
   server_addr: "127.0.0.1:50051"

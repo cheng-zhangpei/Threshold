@@ -3,6 +3,7 @@ package upstream
 import (
 	"net"
 	"testing"
+	"time"
 )
 
 // injectToCluster 直接往 PoolManager 的指定 app 集群池注入连接
@@ -268,5 +269,42 @@ func TestNewBoundDialer_InvalidAddr(t *testing.T) {
 	_, err := dialer("127.0.0.1:80")
 	if err == nil {
 		t.Error("invalid local addr should return error")
+	}
+}
+
+func TestPoolManagerDialDedicatedEnforcesAppBackend(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			accepted <- conn
+		}
+	}()
+
+	manager := NewPoolManager(nil, &UpstreamConfig{Apps: []AppConfig{{
+		ID: "app-a", Backends: []string{listener.Addr().String()},
+	}}})
+	defer manager.Close()
+	conn, err := manager.DialDedicated("app-a", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	select {
+	case acceptedConn := <-accepted:
+		_ = acceptedConn.Close()
+	case <-time.After(time.Second):
+		t.Fatal("dedicated connection was not accepted")
+	}
+	if _, err := manager.DialDedicated("app-a", "127.0.0.1:1", time.Second); err == nil {
+		t.Fatal("target outside the App backend set was accepted")
+	}
+	if _, err := manager.DialDedicated("unknown", listener.Addr().String(), time.Second); err == nil {
+		t.Fatal("unknown App was accepted")
 	}
 }

@@ -701,9 +701,11 @@ Security Runtime 现已接入所有客户端连接模式，提供统一的安全
 Security Runtime 支持热加载，无需重启服务：
 
 ```bash
-# 全量重载
-adminctl reload -server 127.0.0.1:50051
+# 读取本地完整 Server YAML，自动查询当前版本并提交 Runtime 配置
+adminctl reload -server 127.0.0.1:50051 -config ./config/server.yaml
 
-# 选择性重载
-adminctl reload -server 127.0.0.1:50051 -modules security_runtime
+# 自动化系统可显式执行版本保护；版本不匹配时拒绝覆盖
+adminctl reload -server 127.0.0.1:50051 -config ./config/server.yaml -expected-version 3
 ```
+
+该命令需要先通过 `adminctl login` 保存管理员 Token。服务端只发布 YAML 中的 `security_runtime` 部分，并返回新版本和 SHA-256；动态关闭总开关仍需重启进程。

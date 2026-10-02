@@ -267,9 +267,15 @@ type ConnectionInit struct {
 	// os_type 操作系统类型（linux / windows / macos）
 	OsType string `protobuf:"bytes,4,opt,name=os_type,json=osType,proto3" json:"os_type,omitempty"`
 	// timestamp 连接发起时间戳（Unix 毫秒）
-	Timestamp     int64  `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	Protocol      string `protobuf:"bytes,6,opt,name=protocol,proto3" json:"protocol,omitempty"` // "http", "https", "tcp", "mysql", ...
-	TargetAddr    string `protobuf:"bytes,7,opt,name=target_addr,json=targetAddr,proto3" json:"target_addr,omitempty"`
+	Timestamp  int64  `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Protocol   string `protobuf:"bytes,6,opt,name=protocol,proto3" json:"protocol,omitempty"` // "http", "https", "tcp", "mysql", ...
+	TargetAddr string `protobuf:"bytes,7,opt,name=target_addr,json=targetAddr,proto3" json:"target_addr,omitempty"`
+	// Mode1/Mode2 client authentication carried inside the server-authenticated
+	// TLS channel. The HMAC covers every ConnectionInit fact plus auth_nonce.
+	AuthMode      string `protobuf:"bytes,8,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
+	AuthNonce     []byte `protobuf:"bytes,9,opt,name=auth_nonce,json=authNonce,proto3" json:"auth_nonce,omitempty"`
+	AuthToken     []byte `protobuf:"bytes,10,opt,name=auth_token,json=authToken,proto3" json:"auth_token,omitempty"`
+	AuthVersion   uint32 `protobuf:"varint,11,opt,name=auth_version,json=authVersion,proto3" json:"auth_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -351,6 +357,34 @@ func (x *ConnectionInit) GetTargetAddr() string {
 		return x.TargetAddr
 	}
 	return ""
+}
+
+func (x *ConnectionInit) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
+}
+
+func (x *ConnectionInit) GetAuthNonce() []byte {
+	if x != nil {
+		return x.AuthNonce
+	}
+	return nil
+}
+
+func (x *ConnectionInit) GetAuthToken() []byte {
+	if x != nil {
+		return x.AuthToken
+	}
+	return nil
+}
+
+func (x *ConnectionInit) GetAuthVersion() uint32 {
+	if x != nil {
+		return x.AuthVersion
+	}
+	return 0
 }
 
 // ============================================================
@@ -1169,11 +1203,14 @@ func (x *LoginAdminResponse) GetExpiresAt() int64 {
 
 type ReloadSecurityRuntimeRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// config_path 配置文件路径（YAML）
-	// 为空时服务端使用启动时的默认配置路径
-	ConfigPath    string `protobuf:"bytes,1,opt,name=config_path,json=configPath,proto3" json:"config_path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Deprecated compatibility path. Cluster-safe clients should submit the
+	// immutable file content through config_yaml.
+	ConfigPath      string `protobuf:"bytes,1,opt,name=config_path,json=configPath,proto3" json:"config_path,omitempty"`
+	Token           string `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
+	ConfigYaml      []byte `protobuf:"bytes,3,opt,name=config_yaml,json=configYaml,proto3" json:"config_yaml,omitempty"`
+	ExpectedVersion uint64 `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3" json:"expected_version,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ReloadSecurityRuntimeRequest) Reset() {
@@ -1213,12 +1250,35 @@ func (x *ReloadSecurityRuntimeRequest) GetConfigPath() string {
 	return ""
 }
 
+func (x *ReloadSecurityRuntimeRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *ReloadSecurityRuntimeRequest) GetConfigYaml() []byte {
+	if x != nil {
+		return x.ConfigYaml
+	}
+	return nil
+}
+
+func (x *ReloadSecurityRuntimeRequest) GetExpectedVersion() uint64 {
+	if x != nil {
+		return x.ExpectedVersion
+	}
+	return 0
+}
+
 type ReloadSecurityRuntimeResponse struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Success bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
 	Reason  string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	// reloaded_at 重载完成的时间戳（Unix 毫秒）
-	ReloadedAt    int64 `protobuf:"varint,3,opt,name=reloaded_at,json=reloadedAt,proto3" json:"reloaded_at,omitempty"`
+	ReloadedAt    int64  `protobuf:"varint,3,opt,name=reloaded_at,json=reloadedAt,proto3" json:"reloaded_at,omitempty"`
+	Version       uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	ConfigSha256  string `protobuf:"bytes,5,opt,name=config_sha256,json=configSha256,proto3" json:"config_sha256,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1272,6 +1332,20 @@ func (x *ReloadSecurityRuntimeResponse) GetReloadedAt() int64 {
 		return x.ReloadedAt
 	}
 	return 0
+}
+
+func (x *ReloadSecurityRuntimeResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *ReloadSecurityRuntimeResponse) GetConfigSha256() string {
+	if x != nil {
+		return x.ConfigSha256
+	}
+	return ""
 }
 
 type GetSecurityRuntimeStatusRequest struct {
@@ -1410,34 +1484,37 @@ func (x *RuntimeSidecarStatus) GetTimeoutMs() int32 {
 	return 0
 }
 
-type SAGEDomainRuntimeStatus struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	State         string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
-	AppId         string                 `protobuf:"bytes,3,opt,name=app_id,json=appId,proto3" json:"app_id,omitempty"`
-	PathPrefix    string                 `protobuf:"bytes,4,opt,name=path_prefix,json=pathPrefix,proto3" json:"path_prefix,omitempty"`
-	Sidecar       string                 `protobuf:"bytes,5,opt,name=sidecar,proto3" json:"sidecar,omitempty"`
-	Manifest      string                 `protobuf:"bytes,6,opt,name=manifest,proto3" json:"manifest,omitempty"`
-	DomainVersion string                 `protobuf:"bytes,7,opt,name=domain_version,json=domainVersion,proto3" json:"domain_version,omitempty"`
-	Reason        string                 `protobuf:"bytes,8,opt,name=reason,proto3" json:"reason,omitempty"`
+type ExternalRuntimePluginStatus struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Name            string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind            string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Endpoint        string                 `protobuf:"bytes,3,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	Generation      string                 `protobuf:"bytes,4,opt,name=generation,proto3" json:"generation,omitempty"`
+	ConfigSha256    string                 `protobuf:"bytes,5,opt,name=config_sha256,json=configSha256,proto3" json:"config_sha256,omitempty"`
+	CommitMode      string                 `protobuf:"bytes,6,opt,name=commit_mode,json=commitMode,proto3" json:"commit_mode,omitempty"`
+	ScopeAppId      string                 `protobuf:"bytes,7,opt,name=scope_app_id,json=scopeAppId,proto3" json:"scope_app_id,omitempty"`
+	ScopePathPrefix string                 `protobuf:"bytes,8,opt,name=scope_path_prefix,json=scopePathPrefix,proto3" json:"scope_path_prefix,omitempty"`
+	Ready           bool                   `protobuf:"varint,9,opt,name=ready,proto3" json:"ready,omitempty"`
+	// Sidecar binding owns the endpoint/TLS/timeout used for this plugin.
+	Sidecar       string `protobuf:"bytes,10,opt,name=sidecar,proto3" json:"sidecar,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *SAGEDomainRuntimeStatus) Reset() {
-	*x = SAGEDomainRuntimeStatus{}
+func (x *ExternalRuntimePluginStatus) Reset() {
+	*x = ExternalRuntimePluginStatus{}
 	mi := &file_proxy_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *SAGEDomainRuntimeStatus) String() string {
+func (x *ExternalRuntimePluginStatus) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*SAGEDomainRuntimeStatus) ProtoMessage() {}
+func (*ExternalRuntimePluginStatus) ProtoMessage() {}
 
-func (x *SAGEDomainRuntimeStatus) ProtoReflect() protoreflect.Message {
+func (x *ExternalRuntimePluginStatus) ProtoReflect() protoreflect.Message {
 	mi := &file_proxy_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1449,75 +1526,92 @@ func (x *SAGEDomainRuntimeStatus) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use SAGEDomainRuntimeStatus.ProtoReflect.Descriptor instead.
-func (*SAGEDomainRuntimeStatus) Descriptor() ([]byte, []int) {
+// Deprecated: Use ExternalRuntimePluginStatus.ProtoReflect.Descriptor instead.
+func (*ExternalRuntimePluginStatus) Descriptor() ([]byte, []int) {
 	return file_proxy_proto_rawDescGZIP(), []int{21}
 }
 
-func (x *SAGEDomainRuntimeStatus) GetId() string {
+func (x *ExternalRuntimePluginStatus) GetName() string {
 	if x != nil {
-		return x.Id
+		return x.Name
 	}
 	return ""
 }
 
-func (x *SAGEDomainRuntimeStatus) GetState() string {
+func (x *ExternalRuntimePluginStatus) GetKind() string {
 	if x != nil {
-		return x.State
+		return x.Kind
 	}
 	return ""
 }
 
-func (x *SAGEDomainRuntimeStatus) GetAppId() string {
+func (x *ExternalRuntimePluginStatus) GetEndpoint() string {
 	if x != nil {
-		return x.AppId
+		return x.Endpoint
 	}
 	return ""
 }
 
-func (x *SAGEDomainRuntimeStatus) GetPathPrefix() string {
+func (x *ExternalRuntimePluginStatus) GetGeneration() string {
 	if x != nil {
-		return x.PathPrefix
+		return x.Generation
 	}
 	return ""
 }
 
-func (x *SAGEDomainRuntimeStatus) GetSidecar() string {
+func (x *ExternalRuntimePluginStatus) GetConfigSha256() string {
+	if x != nil {
+		return x.ConfigSha256
+	}
+	return ""
+}
+
+func (x *ExternalRuntimePluginStatus) GetCommitMode() string {
+	if x != nil {
+		return x.CommitMode
+	}
+	return ""
+}
+
+func (x *ExternalRuntimePluginStatus) GetScopeAppId() string {
+	if x != nil {
+		return x.ScopeAppId
+	}
+	return ""
+}
+
+func (x *ExternalRuntimePluginStatus) GetScopePathPrefix() string {
+	if x != nil {
+		return x.ScopePathPrefix
+	}
+	return ""
+}
+
+func (x *ExternalRuntimePluginStatus) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
+func (x *ExternalRuntimePluginStatus) GetSidecar() string {
 	if x != nil {
 		return x.Sidecar
 	}
 	return ""
 }
 
-func (x *SAGEDomainRuntimeStatus) GetManifest() string {
-	if x != nil {
-		return x.Manifest
-	}
-	return ""
-}
-
-func (x *SAGEDomainRuntimeStatus) GetDomainVersion() string {
-	if x != nil {
-		return x.DomainVersion
-	}
-	return ""
-}
-
-func (x *SAGEDomainRuntimeStatus) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
 type GetSecurityRuntimeStatusResponse struct {
-	state         protoimpl.MessageState     `protogen:"open.v1"`
-	Enabled       bool                       `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Sidecars      []*RuntimeSidecarStatus    `protobuf:"bytes,2,rep,name=sidecars,proto3" json:"sidecars,omitempty"`
-	SageDomains   []*SAGEDomainRuntimeStatus `protobuf:"bytes,3,rep,name=sage_domains,json=sageDomains,proto3" json:"sage_domains,omitempty"`
-	Reason        string                     `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState         `protogen:"open.v1"`
+	Enabled         bool                           `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Sidecars        []*RuntimeSidecarStatus        `protobuf:"bytes,2,rep,name=sidecars,proto3" json:"sidecars,omitempty"`
+	Reason          string                         `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	RuntimePlugins  []*ExternalRuntimePluginStatus `protobuf:"bytes,5,rep,name=runtime_plugins,json=runtimePlugins,proto3" json:"runtime_plugins,omitempty"`
+	ConfigVersion   uint64                         `protobuf:"varint,6,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
+	ConfigSha256    string                         `protobuf:"bytes,7,opt,name=config_sha256,json=configSha256,proto3" json:"config_sha256,omitempty"`
+	ConfigAppliedAt int64                          `protobuf:"varint,8,opt,name=config_applied_at,json=configAppliedAt,proto3" json:"config_applied_at,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GetSecurityRuntimeStatusResponse) Reset() {
@@ -1564,18 +1658,787 @@ func (x *GetSecurityRuntimeStatusResponse) GetSidecars() []*RuntimeSidecarStatus
 	return nil
 }
 
-func (x *GetSecurityRuntimeStatusResponse) GetSageDomains() []*SAGEDomainRuntimeStatus {
-	if x != nil {
-		return x.SageDomains
-	}
-	return nil
-}
-
 func (x *GetSecurityRuntimeStatusResponse) GetReason() string {
 	if x != nil {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *GetSecurityRuntimeStatusResponse) GetRuntimePlugins() []*ExternalRuntimePluginStatus {
+	if x != nil {
+		return x.RuntimePlugins
+	}
+	return nil
+}
+
+func (x *GetSecurityRuntimeStatusResponse) GetConfigVersion() uint64 {
+	if x != nil {
+		return x.ConfigVersion
+	}
+	return 0
+}
+
+func (x *GetSecurityRuntimeStatusResponse) GetConfigSha256() string {
+	if x != nil {
+		return x.ConfigSha256
+	}
+	return ""
+}
+
+func (x *GetSecurityRuntimeStatusResponse) GetConfigAppliedAt() int64 {
+	if x != nil {
+		return x.ConfigAppliedAt
+	}
+	return 0
+}
+
+type AppPoolConfig struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	LocalAddr     string                 `protobuf:"bytes,1,opt,name=local_addr,json=localAddr,proto3" json:"local_addr,omitempty"`
+	MaxPerHost    int32                  `protobuf:"varint,2,opt,name=max_per_host,json=maxPerHost,proto3" json:"max_per_host,omitempty"`
+	MinIdle       int32                  `protobuf:"varint,3,opt,name=min_idle,json=minIdle,proto3" json:"min_idle,omitempty"`
+	MaxLifetime   string                 `protobuf:"bytes,4,opt,name=max_lifetime,json=maxLifetime,proto3" json:"max_lifetime,omitempty"`
+	MaxIdle       string                 `protobuf:"bytes,5,opt,name=max_idle,json=maxIdle,proto3" json:"max_idle,omitempty"`
+	CleanupMode   string                 `protobuf:"bytes,6,opt,name=cleanup_mode,json=cleanupMode,proto3" json:"cleanup_mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppPoolConfig) Reset() {
+	*x = AppPoolConfig{}
+	mi := &file_proxy_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppPoolConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppPoolConfig) ProtoMessage() {}
+
+func (x *AppPoolConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppPoolConfig.ProtoReflect.Descriptor instead.
+func (*AppPoolConfig) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *AppPoolConfig) GetLocalAddr() string {
+	if x != nil {
+		return x.LocalAddr
+	}
+	return ""
+}
+
+func (x *AppPoolConfig) GetMaxPerHost() int32 {
+	if x != nil {
+		return x.MaxPerHost
+	}
+	return 0
+}
+
+func (x *AppPoolConfig) GetMinIdle() int32 {
+	if x != nil {
+		return x.MinIdle
+	}
+	return 0
+}
+
+func (x *AppPoolConfig) GetMaxLifetime() string {
+	if x != nil {
+		return x.MaxLifetime
+	}
+	return ""
+}
+
+func (x *AppPoolConfig) GetMaxIdle() string {
+	if x != nil {
+		return x.MaxIdle
+	}
+	return ""
+}
+
+func (x *AppPoolConfig) GetCleanupMode() string {
+	if x != nil {
+		return x.CleanupMode
+	}
+	return ""
+}
+
+type AppResource struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Domains       []string               `protobuf:"bytes,2,rep,name=domains,proto3" json:"domains,omitempty"`
+	Paths         []string               `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
+	Backends      []string               `protobuf:"bytes,4,rep,name=backends,proto3" json:"backends,omitempty"`
+	Subnet        string                 `protobuf:"bytes,5,opt,name=subnet,proto3" json:"subnet,omitempty"`
+	LbPolicy      string                 `protobuf:"bytes,6,opt,name=lb_policy,json=lbPolicy,proto3" json:"lb_policy,omitempty"`
+	Pool          *AppPoolConfig         `protobuf:"bytes,7,opt,name=pool,proto3" json:"pool,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppResource) Reset() {
+	*x = AppResource{}
+	mi := &file_proxy_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppResource) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppResource) ProtoMessage() {}
+
+func (x *AppResource) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppResource.ProtoReflect.Descriptor instead.
+func (*AppResource) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *AppResource) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *AppResource) GetDomains() []string {
+	if x != nil {
+		return x.Domains
+	}
+	return nil
+}
+
+func (x *AppResource) GetPaths() []string {
+	if x != nil {
+		return x.Paths
+	}
+	return nil
+}
+
+func (x *AppResource) GetBackends() []string {
+	if x != nil {
+		return x.Backends
+	}
+	return nil
+}
+
+func (x *AppResource) GetSubnet() string {
+	if x != nil {
+		return x.Subnet
+	}
+	return ""
+}
+
+func (x *AppResource) GetLbPolicy() string {
+	if x != nil {
+		return x.LbPolicy
+	}
+	return ""
+}
+
+func (x *AppResource) GetPool() *AppPoolConfig {
+	if x != nil {
+		return x.Pool
+	}
+	return nil
+}
+
+type GetAppRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAppRequest) Reset() {
+	*x = GetAppRequest{}
+	mi := &file_proxy_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAppRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAppRequest) ProtoMessage() {}
+
+func (x *GetAppRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAppRequest.ProtoReflect.Descriptor instead.
+func (*GetAppRequest) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *GetAppRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *GetAppRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+type GetAppResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Found         bool                   `protobuf:"varint,1,opt,name=found,proto3" json:"found,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	App           *AppResource           `protobuf:"bytes,3,opt,name=app,proto3" json:"app,omitempty"`
+	Version       uint64                 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAppResponse) Reset() {
+	*x = GetAppResponse{}
+	mi := &file_proxy_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAppResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAppResponse) ProtoMessage() {}
+
+func (x *GetAppResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAppResponse.ProtoReflect.Descriptor instead.
+func (*GetAppResponse) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *GetAppResponse) GetFound() bool {
+	if x != nil {
+		return x.Found
+	}
+	return false
+}
+
+func (x *GetAppResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *GetAppResponse) GetApp() *AppResource {
+	if x != nil {
+		return x.App
+	}
+	return nil
+}
+
+func (x *GetAppResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+type ListAppsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAppsRequest) Reset() {
+	*x = ListAppsRequest{}
+	mi := &file_proxy_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAppsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAppsRequest) ProtoMessage() {}
+
+func (x *ListAppsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAppsRequest.ProtoReflect.Descriptor instead.
+func (*ListAppsRequest) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *ListAppsRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+type ListAppsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Apps          []*AppResource         `protobuf:"bytes,1,rep,name=apps,proto3" json:"apps,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Version       uint64                 `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAppsResponse) Reset() {
+	*x = ListAppsResponse{}
+	mi := &file_proxy_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAppsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAppsResponse) ProtoMessage() {}
+
+func (x *ListAppsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAppsResponse.ProtoReflect.Descriptor instead.
+func (*ListAppsResponse) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *ListAppsResponse) GetApps() []*AppResource {
+	if x != nil {
+		return x.Apps
+	}
+	return nil
+}
+
+func (x *ListAppsResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *ListAppsResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+type UpsertAppRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Token           string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	ExpectedVersion uint64                 `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3" json:"expected_version,omitempty"`
+	App             *AppResource           `protobuf:"bytes,3,opt,name=app,proto3" json:"app,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *UpsertAppRequest) Reset() {
+	*x = UpsertAppRequest{}
+	mi := &file_proxy_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertAppRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertAppRequest) ProtoMessage() {}
+
+func (x *UpsertAppRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertAppRequest.ProtoReflect.Descriptor instead.
+func (*UpsertAppRequest) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *UpsertAppRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *UpsertAppRequest) GetExpectedVersion() uint64 {
+	if x != nil {
+		return x.ExpectedVersion
+	}
+	return 0
+}
+
+func (x *UpsertAppRequest) GetApp() *AppResource {
+	if x != nil {
+		return x.App
+	}
+	return nil
+}
+
+type DeleteAppRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Token           string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	ExpectedVersion uint64                 `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3" json:"expected_version,omitempty"`
+	Id              string                 `protobuf:"bytes,3,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *DeleteAppRequest) Reset() {
+	*x = DeleteAppRequest{}
+	mi := &file_proxy_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAppRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAppRequest) ProtoMessage() {}
+
+func (x *DeleteAppRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAppRequest.ProtoReflect.Descriptor instead.
+func (*DeleteAppRequest) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *DeleteAppRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *DeleteAppRequest) GetExpectedVersion() uint64 {
+	if x != nil {
+		return x.ExpectedVersion
+	}
+	return 0
+}
+
+func (x *DeleteAppRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+type AppMutationResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Version       uint64                 `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	ConfigSha256  string                 `protobuf:"bytes,4,opt,name=config_sha256,json=configSha256,proto3" json:"config_sha256,omitempty"`
+	AppliedAt     int64                  `protobuf:"varint,5,opt,name=applied_at,json=appliedAt,proto3" json:"applied_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppMutationResponse) Reset() {
+	*x = AppMutationResponse{}
+	mi := &file_proxy_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppMutationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppMutationResponse) ProtoMessage() {}
+
+func (x *AppMutationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppMutationResponse.ProtoReflect.Descriptor instead.
+func (*AppMutationResponse) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *AppMutationResponse) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *AppMutationResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *AppMutationResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *AppMutationResponse) GetConfigSha256() string {
+	if x != nil {
+		return x.ConfigSha256
+	}
+	return ""
+}
+
+func (x *AppMutationResponse) GetAppliedAt() int64 {
+	if x != nil {
+		return x.AppliedAt
+	}
+	return 0
+}
+
+type IssueCrossAppTokenRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	FromApp       string                 `protobuf:"bytes,2,opt,name=from_app,json=fromApp,proto3" json:"from_app,omitempty"`
+	ToApp         string                 `protobuf:"bytes,3,opt,name=to_app,json=toApp,proto3" json:"to_app,omitempty"`
+	Path          string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`
+	Method        string                 `protobuf:"bytes,5,opt,name=method,proto3" json:"method,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IssueCrossAppTokenRequest) Reset() {
+	*x = IssueCrossAppTokenRequest{}
+	mi := &file_proxy_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IssueCrossAppTokenRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IssueCrossAppTokenRequest) ProtoMessage() {}
+
+func (x *IssueCrossAppTokenRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IssueCrossAppTokenRequest.ProtoReflect.Descriptor instead.
+func (*IssueCrossAppTokenRequest) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *IssueCrossAppTokenRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *IssueCrossAppTokenRequest) GetFromApp() string {
+	if x != nil {
+		return x.FromApp
+	}
+	return ""
+}
+
+func (x *IssueCrossAppTokenRequest) GetToApp() string {
+	if x != nil {
+		return x.ToApp
+	}
+	return ""
+}
+
+func (x *IssueCrossAppTokenRequest) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *IssueCrossAppTokenRequest) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+type IssueCrossAppTokenResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	CrossAppToken string                 `protobuf:"bytes,3,opt,name=cross_app_token,json=crossAppToken,proto3" json:"cross_app_token,omitempty"`
+	ExpiresAt     int64                  `protobuf:"varint,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	ConfigVersion uint64                 `protobuf:"varint,5,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IssueCrossAppTokenResponse) Reset() {
+	*x = IssueCrossAppTokenResponse{}
+	mi := &file_proxy_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IssueCrossAppTokenResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IssueCrossAppTokenResponse) ProtoMessage() {}
+
+func (x *IssueCrossAppTokenResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proxy_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IssueCrossAppTokenResponse.ProtoReflect.Descriptor instead.
+func (*IssueCrossAppTokenResponse) Descriptor() ([]byte, []int) {
+	return file_proxy_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *IssueCrossAppTokenResponse) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *IssueCrossAppTokenResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *IssueCrossAppTokenResponse) GetCrossAppToken() string {
+	if x != nil {
+		return x.CrossAppToken
+	}
+	return ""
+}
+
+func (x *IssueCrossAppTokenResponse) GetExpiresAt() int64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
+func (x *IssueCrossAppTokenResponse) GetConfigVersion() uint64 {
+	if x != nil {
+		return x.ConfigVersion
+	}
+	return 0
 }
 
 type SetDeviceAuthModeRequest struct {
@@ -1589,7 +2452,7 @@ type SetDeviceAuthModeRequest struct {
 
 func (x *SetDeviceAuthModeRequest) Reset() {
 	*x = SetDeviceAuthModeRequest{}
-	mi := &file_proxy_proto_msgTypes[23]
+	mi := &file_proxy_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1601,7 +2464,7 @@ func (x *SetDeviceAuthModeRequest) String() string {
 func (*SetDeviceAuthModeRequest) ProtoMessage() {}
 
 func (x *SetDeviceAuthModeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[23]
+	mi := &file_proxy_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1614,7 +2477,7 @@ func (x *SetDeviceAuthModeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDeviceAuthModeRequest.ProtoReflect.Descriptor instead.
 func (*SetDeviceAuthModeRequest) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{23}
+	return file_proxy_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *SetDeviceAuthModeRequest) GetToken() string {
@@ -1648,7 +2511,7 @@ type SetDeviceAuthModeResponse struct {
 
 func (x *SetDeviceAuthModeResponse) Reset() {
 	*x = SetDeviceAuthModeResponse{}
-	mi := &file_proxy_proto_msgTypes[24]
+	mi := &file_proxy_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1660,7 +2523,7 @@ func (x *SetDeviceAuthModeResponse) String() string {
 func (*SetDeviceAuthModeResponse) ProtoMessage() {}
 
 func (x *SetDeviceAuthModeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[24]
+	mi := &file_proxy_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1673,7 +2536,7 @@ func (x *SetDeviceAuthModeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDeviceAuthModeResponse.ProtoReflect.Descriptor instead.
 func (*SetDeviceAuthModeResponse) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{24}
+	return file_proxy_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *SetDeviceAuthModeResponse) GetSuccess() bool {
@@ -1700,7 +2563,7 @@ type GetDeviceAuthModeRequest struct {
 
 func (x *GetDeviceAuthModeRequest) Reset() {
 	*x = GetDeviceAuthModeRequest{}
-	mi := &file_proxy_proto_msgTypes[25]
+	mi := &file_proxy_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1712,7 +2575,7 @@ func (x *GetDeviceAuthModeRequest) String() string {
 func (*GetDeviceAuthModeRequest) ProtoMessage() {}
 
 func (x *GetDeviceAuthModeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[25]
+	mi := &file_proxy_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1725,7 +2588,7 @@ func (x *GetDeviceAuthModeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDeviceAuthModeRequest.ProtoReflect.Descriptor instead.
 func (*GetDeviceAuthModeRequest) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{25}
+	return file_proxy_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GetDeviceAuthModeRequest) GetToken() string {
@@ -1752,7 +2615,7 @@ type GetDeviceAuthModeResponse struct {
 
 func (x *GetDeviceAuthModeResponse) Reset() {
 	*x = GetDeviceAuthModeResponse{}
-	mi := &file_proxy_proto_msgTypes[26]
+	mi := &file_proxy_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1764,7 +2627,7 @@ func (x *GetDeviceAuthModeResponse) String() string {
 func (*GetDeviceAuthModeResponse) ProtoMessage() {}
 
 func (x *GetDeviceAuthModeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[26]
+	mi := &file_proxy_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1777,7 +2640,7 @@ func (x *GetDeviceAuthModeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDeviceAuthModeResponse.ProtoReflect.Descriptor instead.
 func (*GetDeviceAuthModeResponse) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{26}
+	return file_proxy_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *GetDeviceAuthModeResponse) GetDeviceUuid() string {
@@ -1803,7 +2666,7 @@ type ListDeviceAuthModesRequest struct {
 
 func (x *ListDeviceAuthModesRequest) Reset() {
 	*x = ListDeviceAuthModesRequest{}
-	mi := &file_proxy_proto_msgTypes[27]
+	mi := &file_proxy_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1815,7 +2678,7 @@ func (x *ListDeviceAuthModesRequest) String() string {
 func (*ListDeviceAuthModesRequest) ProtoMessage() {}
 
 func (x *ListDeviceAuthModesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[27]
+	mi := &file_proxy_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1828,7 +2691,7 @@ func (x *ListDeviceAuthModesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDeviceAuthModesRequest.ProtoReflect.Descriptor instead.
 func (*ListDeviceAuthModesRequest) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{27}
+	return file_proxy_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ListDeviceAuthModesRequest) GetToken() string {
@@ -1848,7 +2711,7 @@ type DeviceAuthModeInfo struct {
 
 func (x *DeviceAuthModeInfo) Reset() {
 	*x = DeviceAuthModeInfo{}
-	mi := &file_proxy_proto_msgTypes[28]
+	mi := &file_proxy_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1860,7 +2723,7 @@ func (x *DeviceAuthModeInfo) String() string {
 func (*DeviceAuthModeInfo) ProtoMessage() {}
 
 func (x *DeviceAuthModeInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[28]
+	mi := &file_proxy_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1873,7 +2736,7 @@ func (x *DeviceAuthModeInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceAuthModeInfo.ProtoReflect.Descriptor instead.
 func (*DeviceAuthModeInfo) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{28}
+	return file_proxy_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *DeviceAuthModeInfo) GetDeviceUuid() string {
@@ -1899,7 +2762,7 @@ type ListDeviceAuthModesResponse struct {
 
 func (x *ListDeviceAuthModesResponse) Reset() {
 	*x = ListDeviceAuthModesResponse{}
-	mi := &file_proxy_proto_msgTypes[29]
+	mi := &file_proxy_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1911,7 +2774,7 @@ func (x *ListDeviceAuthModesResponse) String() string {
 func (*ListDeviceAuthModesResponse) ProtoMessage() {}
 
 func (x *ListDeviceAuthModesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[29]
+	mi := &file_proxy_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1924,7 +2787,7 @@ func (x *ListDeviceAuthModesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDeviceAuthModesResponse.ProtoReflect.Descriptor instead.
 func (*ListDeviceAuthModesResponse) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{29}
+	return file_proxy_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ListDeviceAuthModesResponse) GetDevices() []*DeviceAuthModeInfo {
@@ -1945,7 +2808,7 @@ type ReloadServerConfigRequest struct {
 
 func (x *ReloadServerConfigRequest) Reset() {
 	*x = ReloadServerConfigRequest{}
-	mi := &file_proxy_proto_msgTypes[30]
+	mi := &file_proxy_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1957,7 +2820,7 @@ func (x *ReloadServerConfigRequest) String() string {
 func (*ReloadServerConfigRequest) ProtoMessage() {}
 
 func (x *ReloadServerConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[30]
+	mi := &file_proxy_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1970,7 +2833,7 @@ func (x *ReloadServerConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReloadServerConfigRequest.ProtoReflect.Descriptor instead.
 func (*ReloadServerConfigRequest) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{30}
+	return file_proxy_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ReloadServerConfigRequest) GetToken() string {
@@ -2007,7 +2870,7 @@ type ReloadServerConfigResponse struct {
 
 func (x *ReloadServerConfigResponse) Reset() {
 	*x = ReloadServerConfigResponse{}
-	mi := &file_proxy_proto_msgTypes[31]
+	mi := &file_proxy_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2019,7 +2882,7 @@ func (x *ReloadServerConfigResponse) String() string {
 func (*ReloadServerConfigResponse) ProtoMessage() {}
 
 func (x *ReloadServerConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[31]
+	mi := &file_proxy_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2032,7 +2895,7 @@ func (x *ReloadServerConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReloadServerConfigResponse.ProtoReflect.Descriptor instead.
 func (*ReloadServerConfigResponse) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{31}
+	return file_proxy_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ReloadServerConfigResponse) GetSuccess() bool {
@@ -2079,7 +2942,7 @@ type GetReloadStatusRequest struct {
 
 func (x *GetReloadStatusRequest) Reset() {
 	*x = GetReloadStatusRequest{}
-	mi := &file_proxy_proto_msgTypes[32]
+	mi := &file_proxy_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2091,7 +2954,7 @@ func (x *GetReloadStatusRequest) String() string {
 func (*GetReloadStatusRequest) ProtoMessage() {}
 
 func (x *GetReloadStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[32]
+	mi := &file_proxy_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2104,7 +2967,7 @@ func (x *GetReloadStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetReloadStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetReloadStatusRequest) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{32}
+	return file_proxy_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *GetReloadStatusRequest) GetToken() string {
@@ -2125,7 +2988,7 @@ type GetReloadStatusResponse struct {
 
 func (x *GetReloadStatusResponse) Reset() {
 	*x = GetReloadStatusResponse{}
-	mi := &file_proxy_proto_msgTypes[33]
+	mi := &file_proxy_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2137,7 +3000,7 @@ func (x *GetReloadStatusResponse) String() string {
 func (*GetReloadStatusResponse) ProtoMessage() {}
 
 func (x *GetReloadStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proxy_proto_msgTypes[33]
+	mi := &file_proxy_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2150,7 +3013,7 @@ func (x *GetReloadStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetReloadStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetReloadStatusResponse) Descriptor() ([]byte, []int) {
-	return file_proxy_proto_rawDescGZIP(), []int{33}
+	return file_proxy_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GetReloadStatusResponse) GetVersion() int64 {
@@ -2194,7 +3057,7 @@ const file_proxy_proto_rawDesc = "" +
 	"\rconnection_id\x18\x01 \x01(\tR\fconnectionId\x12*\n" +
 	"\x11raw_http_response\x18\x02 \x01(\fR\x0frawHttpResponse\x12%\n" +
 	"\x06status\x18\x03 \x01(\x0e2\r.proxy.StatusR\x06status\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xce\x01\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xcc\x02\n" +
 	"\x0eConnectionInit\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
 	"\vdevice_uuid\x18\x02 \x01(\tR\n" +
@@ -2204,7 +3067,14 @@ const file_proxy_proto_rawDesc = "" +
 	"\ttimestamp\x18\x05 \x01(\x03R\ttimestamp\x12\x1a\n" +
 	"\bprotocol\x18\x06 \x01(\tR\bprotocol\x12\x1f\n" +
 	"\vtarget_addr\x18\a \x01(\tR\n" +
-	"targetAddr\"h\n" +
+	"targetAddr\x12\x1b\n" +
+	"\tauth_mode\x18\b \x01(\tR\bauthMode\x12\x1d\n" +
+	"\n" +
+	"auth_nonce\x18\t \x01(\fR\tauthNonce\x12\x1d\n" +
+	"\n" +
+	"auth_token\x18\n" +
+	" \x01(\fR\tauthToken\x12!\n" +
+	"\fauth_version\x18\v \x01(\rR\vauthVersion\"h\n" +
 	"\rConnectionAck\x12#\n" +
 	"\rconnection_id\x18\x01 \x01(\tR\fconnectionId\x12\x1a\n" +
 	"\baccepted\x18\x02 \x01(\bR\baccepted\x12\x16\n" +
@@ -2260,15 +3130,21 @@ const file_proxy_proto_rawDesc = "" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\x03R\texpiresAt\"?\n" +
+	"expires_at\x18\x04 \x01(\x03R\texpiresAt\"\xa1\x01\n" +
 	"\x1cReloadSecurityRuntimeRequest\x12\x1f\n" +
 	"\vconfig_path\x18\x01 \x01(\tR\n" +
-	"configPath\"r\n" +
+	"configPath\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\x12\x1f\n" +
+	"\vconfig_yaml\x18\x03 \x01(\fR\n" +
+	"configYaml\x12)\n" +
+	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"\xb1\x01\n" +
 	"\x1dReloadSecurityRuntimeResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1f\n" +
 	"\vreloaded_at\x18\x03 \x01(\x03R\n" +
-	"reloadedAt\"7\n" +
+	"reloadedAt\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\x04R\aversion\x12#\n" +
+	"\rconfig_sha256\x18\x05 \x01(\tR\fconfigSha256\"7\n" +
 	"\x1fGetSecurityRuntimeStatusRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\"\xca\x01\n" +
 	"\x14RuntimeSidecarStatus\x12\x12\n" +
@@ -2280,22 +3156,90 @@ const file_proxy_proto_rawDesc = "" +
 	"\vfail_closed\x18\x06 \x01(\bR\n" +
 	"failClosed\x12\x1d\n" +
 	"\n" +
-	"timeout_ms\x18\a \x01(\x05R\ttimeoutMs\"\xec\x01\n" +
-	"\x17SAGEDomainRuntimeStatus\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
-	"\x05state\x18\x02 \x01(\tR\x05state\x12\x15\n" +
-	"\x06app_id\x18\x03 \x01(\tR\x05appId\x12\x1f\n" +
-	"\vpath_prefix\x18\x04 \x01(\tR\n" +
-	"pathPrefix\x12\x18\n" +
-	"\asidecar\x18\x05 \x01(\tR\asidecar\x12\x1a\n" +
-	"\bmanifest\x18\x06 \x01(\tR\bmanifest\x12%\n" +
-	"\x0edomain_version\x18\a \x01(\tR\rdomainVersion\x12\x16\n" +
-	"\x06reason\x18\b \x01(\tR\x06reason\"\xd0\x01\n" +
+	"timeout_ms\x18\a \x01(\x05R\ttimeoutMs\"\xc5\x02\n" +
+	"\x1bExternalRuntimePluginStatus\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1a\n" +
+	"\bendpoint\x18\x03 \x01(\tR\bendpoint\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x04 \x01(\tR\n" +
+	"generation\x12#\n" +
+	"\rconfig_sha256\x18\x05 \x01(\tR\fconfigSha256\x12\x1f\n" +
+	"\vcommit_mode\x18\x06 \x01(\tR\n" +
+	"commitMode\x12 \n" +
+	"\fscope_app_id\x18\a \x01(\tR\n" +
+	"scopeAppId\x12*\n" +
+	"\x11scope_path_prefix\x18\b \x01(\tR\x0fscopePathPrefix\x12\x14\n" +
+	"\x05ready\x18\t \x01(\bR\x05ready\x12\x18\n" +
+	"\asidecar\x18\n" +
+	" \x01(\tR\asidecar\"\xd2\x02\n" +
 	" GetSecurityRuntimeStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x127\n" +
-	"\bsidecars\x18\x02 \x03(\v2\x1b.proxy.RuntimeSidecarStatusR\bsidecars\x12A\n" +
-	"\fsage_domains\x18\x03 \x03(\v2\x1e.proxy.SAGEDomainRuntimeStatusR\vsageDomains\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"n\n" +
+	"\bsidecars\x18\x02 \x03(\v2\x1b.proxy.RuntimeSidecarStatusR\bsidecars\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\x12K\n" +
+	"\x0fruntime_plugins\x18\x05 \x03(\v2\".proxy.ExternalRuntimePluginStatusR\x0eruntimePlugins\x12%\n" +
+	"\x0econfig_version\x18\x06 \x01(\x04R\rconfigVersion\x12#\n" +
+	"\rconfig_sha256\x18\a \x01(\tR\fconfigSha256\x12*\n" +
+	"\x11config_applied_at\x18\b \x01(\x03R\x0fconfigAppliedAt\"\xcc\x01\n" +
+	"\rAppPoolConfig\x12\x1d\n" +
+	"\n" +
+	"local_addr\x18\x01 \x01(\tR\tlocalAddr\x12 \n" +
+	"\fmax_per_host\x18\x02 \x01(\x05R\n" +
+	"maxPerHost\x12\x19\n" +
+	"\bmin_idle\x18\x03 \x01(\x05R\aminIdle\x12!\n" +
+	"\fmax_lifetime\x18\x04 \x01(\tR\vmaxLifetime\x12\x19\n" +
+	"\bmax_idle\x18\x05 \x01(\tR\amaxIdle\x12!\n" +
+	"\fcleanup_mode\x18\x06 \x01(\tR\vcleanupMode\"\xc8\x01\n" +
+	"\vAppResource\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
+	"\adomains\x18\x02 \x03(\tR\adomains\x12\x14\n" +
+	"\x05paths\x18\x03 \x03(\tR\x05paths\x12\x1a\n" +
+	"\bbackends\x18\x04 \x03(\tR\bbackends\x12\x16\n" +
+	"\x06subnet\x18\x05 \x01(\tR\x06subnet\x12\x1b\n" +
+	"\tlb_policy\x18\x06 \x01(\tR\blbPolicy\x12(\n" +
+	"\x04pool\x18\a \x01(\v2\x14.proxy.AppPoolConfigR\x04pool\"5\n" +
+	"\rGetAppRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x0e\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\"~\n" +
+	"\x0eGetAppResponse\x12\x14\n" +
+	"\x05found\x18\x01 \x01(\bR\x05found\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12$\n" +
+	"\x03app\x18\x03 \x01(\v2\x12.proxy.AppResourceR\x03app\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\x04R\aversion\"'\n" +
+	"\x0fListAppsRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"l\n" +
+	"\x10ListAppsResponse\x12&\n" +
+	"\x04apps\x18\x01 \x03(\v2\x12.proxy.AppResourceR\x04apps\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x04R\aversion\"y\n" +
+	"\x10UpsertAppRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12)\n" +
+	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12$\n" +
+	"\x03app\x18\x03 \x01(\v2\x12.proxy.AppResourceR\x03app\"c\n" +
+	"\x10DeleteAppRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12)\n" +
+	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x0e\n" +
+	"\x02id\x18\x03 \x01(\tR\x02id\"\xa5\x01\n" +
+	"\x13AppMutationResponse\x12\x18\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x04R\aversion\x12#\n" +
+	"\rconfig_sha256\x18\x04 \x01(\tR\fconfigSha256\x12\x1d\n" +
+	"\n" +
+	"applied_at\x18\x05 \x01(\x03R\tappliedAt\"\x8f\x01\n" +
+	"\x19IssueCrossAppTokenRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x19\n" +
+	"\bfrom_app\x18\x02 \x01(\tR\afromApp\x12\x15\n" +
+	"\x06to_app\x18\x03 \x01(\tR\x05toApp\x12\x12\n" +
+	"\x04path\x18\x04 \x01(\tR\x04path\x12\x16\n" +
+	"\x06method\x18\x05 \x01(\tR\x06method\"\xbc\x01\n" +
+	"\x1aIssueCrossAppTokenResponse\x12\x18\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12&\n" +
+	"\x0fcross_app_token\x18\x03 \x01(\tR\rcrossAppToken\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x04 \x01(\x03R\texpiresAt\x12%\n" +
+	"\x0econfig_version\x18\x05 \x01(\x04R\rconfigVersion\"n\n" +
 	"\x18SetDeviceAuthModeRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1f\n" +
 	"\vdevice_uuid\x18\x02 \x01(\tR\n" +
@@ -2342,8 +3286,7 @@ const file_proxy_proto_rawDesc = "" +
 	"\x02OK\x10\x00\x12\v\n" +
 	"\aBLOCKED\x10\x01\x12\x0f\n" +
 	"\vBLACKLISTED\x10\x02\x12\x10\n" +
-	"\fRATE_LIMITED\x10\x032\xc5\n" +
-	"\n" +
+	"\fRATE_LIMITED\x10\x032\x98\r\n" +
 	"\rSecurityProxy\x12<\n" +
 	"\vProxyStream\x12\x13.proxy.ProxyRequest\x1a\x14.proxy.ProxyResponse(\x010\x01\x12B\n" +
 	"\x13EstablishConnection\x12\x15.proxy.ConnectionInit\x1a\x14.proxy.ConnectionAck\x12:\n" +
@@ -2357,7 +3300,12 @@ const file_proxy_proto_rawDesc = "" +
 	"LoginAdmin\x12\x18.proxy.LoginAdminRequest\x1a\x19.proxy.LoginAdminResponse\x12>\n" +
 	"\tInitAdmin\x12\x17.proxy.InitAdminRequest\x1a\x18.proxy.InitAdminResponse\x12b\n" +
 	"\x15ReloadSecurityRuntime\x12#.proxy.ReloadSecurityRuntimeRequest\x1a$.proxy.ReloadSecurityRuntimeResponse\x12k\n" +
-	"\x18GetSecurityRuntimeStatus\x12&.proxy.GetSecurityRuntimeStatusRequest\x1a'.proxy.GetSecurityRuntimeStatusResponse\x12V\n" +
+	"\x18GetSecurityRuntimeStatus\x12&.proxy.GetSecurityRuntimeStatusRequest\x1a'.proxy.GetSecurityRuntimeStatusResponse\x125\n" +
+	"\x06GetApp\x12\x14.proxy.GetAppRequest\x1a\x15.proxy.GetAppResponse\x12;\n" +
+	"\bListApps\x12\x16.proxy.ListAppsRequest\x1a\x17.proxy.ListAppsResponse\x12@\n" +
+	"\tUpsertApp\x12\x17.proxy.UpsertAppRequest\x1a\x1a.proxy.AppMutationResponse\x12@\n" +
+	"\tDeleteApp\x12\x17.proxy.DeleteAppRequest\x1a\x1a.proxy.AppMutationResponse\x12Y\n" +
+	"\x12IssueCrossAppToken\x12 .proxy.IssueCrossAppTokenRequest\x1a!.proxy.IssueCrossAppTokenResponse\x12V\n" +
 	"\x11SetDeviceAuthMode\x12\x1f.proxy.SetDeviceAuthModeRequest\x1a .proxy.SetDeviceAuthModeResponse\x12V\n" +
 	"\x11GetDeviceAuthMode\x12\x1f.proxy.GetDeviceAuthModeRequest\x1a .proxy.GetDeviceAuthModeResponse\x12\\\n" +
 	"\x13ListDeviceAuthModes\x12!.proxy.ListDeviceAuthModesRequest\x1a\".proxy.ListDeviceAuthModesResponse\x12Y\n" +
@@ -2377,7 +3325,7 @@ func file_proxy_proto_rawDescGZIP() []byte {
 }
 
 var file_proxy_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_proxy_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
+var file_proxy_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
 var file_proxy_proto_goTypes = []any{
 	(Status)(0),                              // 0: proxy.Status
 	(*ProxyRequest)(nil),                     // 1: proxy.ProxyRequest
@@ -2401,71 +3349,96 @@ var file_proxy_proto_goTypes = []any{
 	(*ReloadSecurityRuntimeResponse)(nil),    // 19: proxy.ReloadSecurityRuntimeResponse
 	(*GetSecurityRuntimeStatusRequest)(nil),  // 20: proxy.GetSecurityRuntimeStatusRequest
 	(*RuntimeSidecarStatus)(nil),             // 21: proxy.RuntimeSidecarStatus
-	(*SAGEDomainRuntimeStatus)(nil),          // 22: proxy.SAGEDomainRuntimeStatus
+	(*ExternalRuntimePluginStatus)(nil),      // 22: proxy.ExternalRuntimePluginStatus
 	(*GetSecurityRuntimeStatusResponse)(nil), // 23: proxy.GetSecurityRuntimeStatusResponse
-	(*SetDeviceAuthModeRequest)(nil),         // 24: proxy.SetDeviceAuthModeRequest
-	(*SetDeviceAuthModeResponse)(nil),        // 25: proxy.SetDeviceAuthModeResponse
-	(*GetDeviceAuthModeRequest)(nil),         // 26: proxy.GetDeviceAuthModeRequest
-	(*GetDeviceAuthModeResponse)(nil),        // 27: proxy.GetDeviceAuthModeResponse
-	(*ListDeviceAuthModesRequest)(nil),       // 28: proxy.ListDeviceAuthModesRequest
-	(*DeviceAuthModeInfo)(nil),               // 29: proxy.DeviceAuthModeInfo
-	(*ListDeviceAuthModesResponse)(nil),      // 30: proxy.ListDeviceAuthModesResponse
-	(*ReloadServerConfigRequest)(nil),        // 31: proxy.ReloadServerConfigRequest
-	(*ReloadServerConfigResponse)(nil),       // 32: proxy.ReloadServerConfigResponse
-	(*GetReloadStatusRequest)(nil),           // 33: proxy.GetReloadStatusRequest
-	(*GetReloadStatusResponse)(nil),          // 34: proxy.GetReloadStatusResponse
-	nil,                                      // 35: proxy.ProxyRequest.MetadataEntry
-	(*PullRequest)(nil),                      // 36: proxy.PullRequest
-	(*NotifyRequest)(nil),                    // 37: proxy.NotifyRequest
-	(*ApprovedMessage)(nil),                  // 38: proxy.ApprovedMessage
-	(*NotifyEvent)(nil),                      // 39: proxy.NotifyEvent
+	(*AppPoolConfig)(nil),                    // 24: proxy.AppPoolConfig
+	(*AppResource)(nil),                      // 25: proxy.AppResource
+	(*GetAppRequest)(nil),                    // 26: proxy.GetAppRequest
+	(*GetAppResponse)(nil),                   // 27: proxy.GetAppResponse
+	(*ListAppsRequest)(nil),                  // 28: proxy.ListAppsRequest
+	(*ListAppsResponse)(nil),                 // 29: proxy.ListAppsResponse
+	(*UpsertAppRequest)(nil),                 // 30: proxy.UpsertAppRequest
+	(*DeleteAppRequest)(nil),                 // 31: proxy.DeleteAppRequest
+	(*AppMutationResponse)(nil),              // 32: proxy.AppMutationResponse
+	(*IssueCrossAppTokenRequest)(nil),        // 33: proxy.IssueCrossAppTokenRequest
+	(*IssueCrossAppTokenResponse)(nil),       // 34: proxy.IssueCrossAppTokenResponse
+	(*SetDeviceAuthModeRequest)(nil),         // 35: proxy.SetDeviceAuthModeRequest
+	(*SetDeviceAuthModeResponse)(nil),        // 36: proxy.SetDeviceAuthModeResponse
+	(*GetDeviceAuthModeRequest)(nil),         // 37: proxy.GetDeviceAuthModeRequest
+	(*GetDeviceAuthModeResponse)(nil),        // 38: proxy.GetDeviceAuthModeResponse
+	(*ListDeviceAuthModesRequest)(nil),       // 39: proxy.ListDeviceAuthModesRequest
+	(*DeviceAuthModeInfo)(nil),               // 40: proxy.DeviceAuthModeInfo
+	(*ListDeviceAuthModesResponse)(nil),      // 41: proxy.ListDeviceAuthModesResponse
+	(*ReloadServerConfigRequest)(nil),        // 42: proxy.ReloadServerConfigRequest
+	(*ReloadServerConfigResponse)(nil),       // 43: proxy.ReloadServerConfigResponse
+	(*GetReloadStatusRequest)(nil),           // 44: proxy.GetReloadStatusRequest
+	(*GetReloadStatusResponse)(nil),          // 45: proxy.GetReloadStatusResponse
+	nil,                                      // 46: proxy.ProxyRequest.MetadataEntry
+	(*PullRequest)(nil),                      // 47: proxy.PullRequest
+	(*NotifyRequest)(nil),                    // 48: proxy.NotifyRequest
+	(*ApprovedMessage)(nil),                  // 49: proxy.ApprovedMessage
+	(*NotifyEvent)(nil),                      // 50: proxy.NotifyEvent
 }
 var file_proxy_proto_depIdxs = []int32{
-	35, // 0: proxy.ProxyRequest.metadata:type_name -> proxy.ProxyRequest.MetadataEntry
+	46, // 0: proxy.ProxyRequest.metadata:type_name -> proxy.ProxyRequest.MetadataEntry
 	0,  // 1: proxy.ProxyResponse.status:type_name -> proxy.Status
 	12, // 2: proxy.ListDevicesResponse.devices:type_name -> proxy.DeviceInfo
 	21, // 3: proxy.GetSecurityRuntimeStatusResponse.sidecars:type_name -> proxy.RuntimeSidecarStatus
-	22, // 4: proxy.GetSecurityRuntimeStatusResponse.sage_domains:type_name -> proxy.SAGEDomainRuntimeStatus
-	29, // 5: proxy.ListDeviceAuthModesResponse.devices:type_name -> proxy.DeviceAuthModeInfo
-	1,  // 6: proxy.SecurityProxy.ProxyStream:input_type -> proxy.ProxyRequest
-	3,  // 7: proxy.SecurityProxy.EstablishConnection:input_type -> proxy.ConnectionInit
-	5,  // 8: proxy.SecurityProxy.CloseConnection:input_type -> proxy.ConnectionClose
-	36, // 9: proxy.SecurityProxy.PullApproved:input_type -> proxy.PullRequest
-	37, // 10: proxy.SecurityProxy.SubscribeNotify:input_type -> proxy.NotifyRequest
-	7,  // 11: proxy.SecurityProxy.RegisterDevice:input_type -> proxy.RegisterDeviceRequest
-	9,  // 12: proxy.SecurityProxy.UnregisterDevice:input_type -> proxy.UnregisterDeviceRequest
-	11, // 13: proxy.SecurityProxy.ListDevices:input_type -> proxy.ListDevicesRequest
-	16, // 14: proxy.SecurityProxy.LoginAdmin:input_type -> proxy.LoginAdminRequest
-	14, // 15: proxy.SecurityProxy.InitAdmin:input_type -> proxy.InitAdminRequest
-	18, // 16: proxy.SecurityProxy.ReloadSecurityRuntime:input_type -> proxy.ReloadSecurityRuntimeRequest
-	20, // 17: proxy.SecurityProxy.GetSecurityRuntimeStatus:input_type -> proxy.GetSecurityRuntimeStatusRequest
-	24, // 18: proxy.SecurityProxy.SetDeviceAuthMode:input_type -> proxy.SetDeviceAuthModeRequest
-	26, // 19: proxy.SecurityProxy.GetDeviceAuthMode:input_type -> proxy.GetDeviceAuthModeRequest
-	28, // 20: proxy.SecurityProxy.ListDeviceAuthModes:input_type -> proxy.ListDeviceAuthModesRequest
-	31, // 21: proxy.SecurityProxy.ReloadServerConfig:input_type -> proxy.ReloadServerConfigRequest
-	33, // 22: proxy.SecurityProxy.GetReloadStatus:input_type -> proxy.GetReloadStatusRequest
-	2,  // 23: proxy.SecurityProxy.ProxyStream:output_type -> proxy.ProxyResponse
-	4,  // 24: proxy.SecurityProxy.EstablishConnection:output_type -> proxy.ConnectionAck
-	6,  // 25: proxy.SecurityProxy.CloseConnection:output_type -> proxy.CloseAck
-	38, // 26: proxy.SecurityProxy.PullApproved:output_type -> proxy.ApprovedMessage
-	39, // 27: proxy.SecurityProxy.SubscribeNotify:output_type -> proxy.NotifyEvent
-	8,  // 28: proxy.SecurityProxy.RegisterDevice:output_type -> proxy.RegisterDeviceResponse
-	10, // 29: proxy.SecurityProxy.UnregisterDevice:output_type -> proxy.UnregisterDeviceResponse
-	13, // 30: proxy.SecurityProxy.ListDevices:output_type -> proxy.ListDevicesResponse
-	17, // 31: proxy.SecurityProxy.LoginAdmin:output_type -> proxy.LoginAdminResponse
-	15, // 32: proxy.SecurityProxy.InitAdmin:output_type -> proxy.InitAdminResponse
-	19, // 33: proxy.SecurityProxy.ReloadSecurityRuntime:output_type -> proxy.ReloadSecurityRuntimeResponse
-	23, // 34: proxy.SecurityProxy.GetSecurityRuntimeStatus:output_type -> proxy.GetSecurityRuntimeStatusResponse
-	25, // 35: proxy.SecurityProxy.SetDeviceAuthMode:output_type -> proxy.SetDeviceAuthModeResponse
-	27, // 36: proxy.SecurityProxy.GetDeviceAuthMode:output_type -> proxy.GetDeviceAuthModeResponse
-	30, // 37: proxy.SecurityProxy.ListDeviceAuthModes:output_type -> proxy.ListDeviceAuthModesResponse
-	32, // 38: proxy.SecurityProxy.ReloadServerConfig:output_type -> proxy.ReloadServerConfigResponse
-	34, // 39: proxy.SecurityProxy.GetReloadStatus:output_type -> proxy.GetReloadStatusResponse
-	23, // [23:40] is the sub-list for method output_type
-	6,  // [6:23] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	22, // 4: proxy.GetSecurityRuntimeStatusResponse.runtime_plugins:type_name -> proxy.ExternalRuntimePluginStatus
+	24, // 5: proxy.AppResource.pool:type_name -> proxy.AppPoolConfig
+	25, // 6: proxy.GetAppResponse.app:type_name -> proxy.AppResource
+	25, // 7: proxy.ListAppsResponse.apps:type_name -> proxy.AppResource
+	25, // 8: proxy.UpsertAppRequest.app:type_name -> proxy.AppResource
+	40, // 9: proxy.ListDeviceAuthModesResponse.devices:type_name -> proxy.DeviceAuthModeInfo
+	1,  // 10: proxy.SecurityProxy.ProxyStream:input_type -> proxy.ProxyRequest
+	3,  // 11: proxy.SecurityProxy.EstablishConnection:input_type -> proxy.ConnectionInit
+	5,  // 12: proxy.SecurityProxy.CloseConnection:input_type -> proxy.ConnectionClose
+	47, // 13: proxy.SecurityProxy.PullApproved:input_type -> proxy.PullRequest
+	48, // 14: proxy.SecurityProxy.SubscribeNotify:input_type -> proxy.NotifyRequest
+	7,  // 15: proxy.SecurityProxy.RegisterDevice:input_type -> proxy.RegisterDeviceRequest
+	9,  // 16: proxy.SecurityProxy.UnregisterDevice:input_type -> proxy.UnregisterDeviceRequest
+	11, // 17: proxy.SecurityProxy.ListDevices:input_type -> proxy.ListDevicesRequest
+	16, // 18: proxy.SecurityProxy.LoginAdmin:input_type -> proxy.LoginAdminRequest
+	14, // 19: proxy.SecurityProxy.InitAdmin:input_type -> proxy.InitAdminRequest
+	18, // 20: proxy.SecurityProxy.ReloadSecurityRuntime:input_type -> proxy.ReloadSecurityRuntimeRequest
+	20, // 21: proxy.SecurityProxy.GetSecurityRuntimeStatus:input_type -> proxy.GetSecurityRuntimeStatusRequest
+	26, // 22: proxy.SecurityProxy.GetApp:input_type -> proxy.GetAppRequest
+	28, // 23: proxy.SecurityProxy.ListApps:input_type -> proxy.ListAppsRequest
+	30, // 24: proxy.SecurityProxy.UpsertApp:input_type -> proxy.UpsertAppRequest
+	31, // 25: proxy.SecurityProxy.DeleteApp:input_type -> proxy.DeleteAppRequest
+	33, // 26: proxy.SecurityProxy.IssueCrossAppToken:input_type -> proxy.IssueCrossAppTokenRequest
+	35, // 27: proxy.SecurityProxy.SetDeviceAuthMode:input_type -> proxy.SetDeviceAuthModeRequest
+	37, // 28: proxy.SecurityProxy.GetDeviceAuthMode:input_type -> proxy.GetDeviceAuthModeRequest
+	39, // 29: proxy.SecurityProxy.ListDeviceAuthModes:input_type -> proxy.ListDeviceAuthModesRequest
+	42, // 30: proxy.SecurityProxy.ReloadServerConfig:input_type -> proxy.ReloadServerConfigRequest
+	44, // 31: proxy.SecurityProxy.GetReloadStatus:input_type -> proxy.GetReloadStatusRequest
+	2,  // 32: proxy.SecurityProxy.ProxyStream:output_type -> proxy.ProxyResponse
+	4,  // 33: proxy.SecurityProxy.EstablishConnection:output_type -> proxy.ConnectionAck
+	6,  // 34: proxy.SecurityProxy.CloseConnection:output_type -> proxy.CloseAck
+	49, // 35: proxy.SecurityProxy.PullApproved:output_type -> proxy.ApprovedMessage
+	50, // 36: proxy.SecurityProxy.SubscribeNotify:output_type -> proxy.NotifyEvent
+	8,  // 37: proxy.SecurityProxy.RegisterDevice:output_type -> proxy.RegisterDeviceResponse
+	10, // 38: proxy.SecurityProxy.UnregisterDevice:output_type -> proxy.UnregisterDeviceResponse
+	13, // 39: proxy.SecurityProxy.ListDevices:output_type -> proxy.ListDevicesResponse
+	17, // 40: proxy.SecurityProxy.LoginAdmin:output_type -> proxy.LoginAdminResponse
+	15, // 41: proxy.SecurityProxy.InitAdmin:output_type -> proxy.InitAdminResponse
+	19, // 42: proxy.SecurityProxy.ReloadSecurityRuntime:output_type -> proxy.ReloadSecurityRuntimeResponse
+	23, // 43: proxy.SecurityProxy.GetSecurityRuntimeStatus:output_type -> proxy.GetSecurityRuntimeStatusResponse
+	27, // 44: proxy.SecurityProxy.GetApp:output_type -> proxy.GetAppResponse
+	29, // 45: proxy.SecurityProxy.ListApps:output_type -> proxy.ListAppsResponse
+	32, // 46: proxy.SecurityProxy.UpsertApp:output_type -> proxy.AppMutationResponse
+	32, // 47: proxy.SecurityProxy.DeleteApp:output_type -> proxy.AppMutationResponse
+	34, // 48: proxy.SecurityProxy.IssueCrossAppToken:output_type -> proxy.IssueCrossAppTokenResponse
+	36, // 49: proxy.SecurityProxy.SetDeviceAuthMode:output_type -> proxy.SetDeviceAuthModeResponse
+	38, // 50: proxy.SecurityProxy.GetDeviceAuthMode:output_type -> proxy.GetDeviceAuthModeResponse
+	41, // 51: proxy.SecurityProxy.ListDeviceAuthModes:output_type -> proxy.ListDeviceAuthModesResponse
+	43, // 52: proxy.SecurityProxy.ReloadServerConfig:output_type -> proxy.ReloadServerConfigResponse
+	45, // 53: proxy.SecurityProxy.GetReloadStatus:output_type -> proxy.GetReloadStatusResponse
+	32, // [32:54] is the sub-list for method output_type
+	10, // [10:32] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_proxy_proto_init() }
@@ -2481,7 +3454,7 @@ func file_proxy_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proxy_proto_rawDesc), len(file_proxy_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   35,
+			NumMessages:   46,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

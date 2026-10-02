@@ -30,6 +30,34 @@ dispatch:
 	}
 }
 
+func TestPortraitEngineSelection(t *testing.T) {
+	cfg, err := ParseServerConfig([]byte("portrait:\n  enable: true\n  engine: legacy\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Portrait.Engine != "legacy" {
+		t.Fatalf("portrait engine=%q, want legacy", cfg.Portrait.Engine)
+	}
+	if _, err := ParseServerConfig([]byte("portrait:\n  enable: true\n  engine: unknown\n")); err == nil {
+		t.Fatal("unknown portrait engine was accepted")
+	}
+}
+
+func TestPortraitProductionBudgetsAndAlgorithmYAML(t *testing.T) {
+	for _, yaml := range []string{"portrait:\n  queue_size: 0\n", "portrait:\n  window_seconds: 0\n", "portrait:\n  block_ttl_seconds: -1\n", "portrait:\n  max_subjects: 0\n", "portrait:\n  max_window_events: 0\n", "portrait:\n  history_limit: 51\n", "portrait:\n  algorithm:\n    delete_threshold: -1\n", "portrait:\n  algorithm:\n    decision:\n      alert_threshold: 0.1\n"} {
+		if _, err := ParseServerConfig([]byte(yaml)); err == nil {
+			t.Fatalf("invalid portrait policy accepted: %s", yaml)
+		}
+	}
+	cfg, err := ParseServerConfig([]byte("portrait:\n  algorithm:\n    delete_threshold: 20\n    factors:\n      - name: off_hours\n        weight: 0.8\n        enable: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Portrait.Algorithm.DeleteThreshold != 20 || cfg.Portrait.Algorithm.Factors[0].Weight != 0.8 {
+		t.Fatal("algorithm YAML not applied")
+	}
+}
+
 func TestLoadServerConfigRegistersSidecarPipeline(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yaml")
 	if err := os.WriteFile(path, []byte(`
@@ -59,42 +87,6 @@ security_runtime:
 	registered := pipeline.Sidecars[0]
 	if registered.Name != "sage-payments" || registered.Stage != sidecar.StageTransactional {
 		t.Fatalf("unexpected sidecar spec: %#v", registered)
-	}
-}
-
-func TestLoadServerConfigParsesSAGEDomainBindings(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "server.yaml")
-	if err := os.WriteFile(path, []byte(`
-security_runtime:
-  sage_domains:
-    enabled: true
-    domains:
-      - id: support
-        enabled: true
-        sidecar: sage
-        manifest: support.yaml
-        domain_version: v1
-        scope:
-          app_id: support
-          path_prefix: /v1/support
-        invocations:
-          - method: POST
-            path: /v1/support/{ticket_id}/send
-            agent: ops
-            tool: send_slack
-            params:
-              ticket_id: path.ticket_id
-              channel: body.channel
-`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadServerConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	domains := cfg.SecurityRuntime.SAGEDomains
-	if !domains.Enabled || len(domains.Domains) != 1 || domains.Domains[0].Invocations[0].Tool != "send_slack" {
-		t.Fatalf("SAGE domain bindings were not decoded: %#v", domains)
 	}
 }
 

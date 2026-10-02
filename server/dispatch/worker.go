@@ -52,46 +52,56 @@ func (w *Worker) Run() {
 	}
 }
 func (w *Worker) process(task DispatchTask) {
-	// 构建 ConnectionContext（用于决策引擎）
-	connCtx := &types.ConnectionContext{
-		ConnectionID: task.Parsed.ConnectionID,
-		UserID:       task.Parsed.UserID,
-		DeviceUUID:   task.Parsed.DeviceUUID,
-		ConnectedAt:  task.Parsed.Timestamp,
+	// Production callers provide the authenticated, connection-scoped context
+	// so sequence and frequency rules see all operations in the session. The
+	// fallback preserves compatibility for standalone dispatch users.
+	connCtx := task.Context
+	if connCtx == nil {
+		connCtx = &types.ConnectionContext{
+			ConnectionID: task.Parsed.ConnectionID,
+			UserID:       task.Parsed.UserID,
+			DeviceUUID:   task.Parsed.DeviceUUID,
+			ConnectedAt:  task.Parsed.Timestamp,
+		}
+		connCtx.RecordEvent(task.Parsed.OpKey)
 	}
-	connCtx.RecordEvent(task.Parsed.OpKey)
 
 	// 调用决策函数
-	history := make([]*types.ConnectionSummary, 0)
-	decision := w.dm.decisionFn(connCtx, history, task.Risk)
+	decision := w.dm.decisionFn(connCtx, task.History, task.Risk)
+	if decision == nil {
+		decision = &types.Decision{Action: types.BLOCK, Reason: "decision engine returned nil", RuleID: "DECISION_NIL"}
+	}
+	if decision.Action != types.ALLOW && decision.Action != types.AUDIT {
+		connCtx.RecordTriggeredFlag(decision.RuleID)
+	}
 
 	// ----- 阻断：只进 AlertQueue，不经过 OutputBuffer -----
-	if decision.Action == types.BLOCK ||
-		decision.Action == types.BLOCK_DEVICE ||
-		decision.Action == types.BLACKLIST_DEVICE {
-		w.dm.AlertQueue.Put(alert.AlertEntry{
-			Request:  task.Parsed,
-			Decision: decision,
-		})
+	if !decision.Action.AllowsEffect() {
+		if w.dm.AlertQueue != nil {
+			w.dm.AlertQueue.Put(alert.AlertEntry{Request: task.Parsed, Decision: decision})
+		}
 		task.ResultCh <- decision
 		return
 	}
 
 	// ----- 告警但放行：同时进 AlertQueue 和 OutputBuffer -----
 	if decision.Action == types.ALERT || decision.Action == types.QUARANTINE_AND_ALERT {
-		w.dm.AlertQueue.Put(alert.AlertEntry{
-			Request:  task.Parsed,
-			Decision: decision,
-		})
+		if w.dm.AlertQueue != nil {
+			w.dm.AlertQueue.Put(alert.AlertEntry{Request: task.Parsed, Decision: decision})
+		}
 		// 继续放行到 OutputBuffer（不 return）
 	}
 
-	// ----- 放行：放入 OutputBuffer（包含 ALERT 的 fallthrough） -----
-	w.dm.OutputBuf.Put(output.Message{
-		Request:   task.Parsed,
-		Decision:  decision,
-		RequestID: task.RequestID, // 必须传递 RequestID，否则 Sender 无法回传响应
-	})
+	// ----- 放行：只有 legacy sender 路径才进入 OutputBuffer -----
+	// Runtime-backed paths use the same decision worker for admission and then
+	// execute exactly once through security.OperationExecutor.
+	if !task.DecisionOnly {
+		w.dm.OutputBuf.Put(output.Message{
+			Request:   task.Parsed,
+			Decision:  decision,
+			RequestID: task.RequestID, // 必须传递 RequestID，否则 Sender 无法回传响应
+		})
+	}
 
 	// 将决策结果返回给调用者（ProxyStream）
 	task.ResultCh <- decision

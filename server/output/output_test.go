@@ -1,4 +1,4 @@
-﻿package output
+package output
 
 import (
 	"testing"
@@ -51,7 +51,7 @@ func TestOutputBuffer_PullEmpty(t *testing.T) {
 }
 
 func TestOutputBuffer_MaxSizeEviction(t *testing.T) {
-	buf := NewOutputBufferWithMaxSize(3)
+	buf := NewOutputBufferWithConfig(3, 1, 4, false, nil)
 
 	for i := 0; i < 5; i++ {
 		buf.Put(Message{
@@ -70,40 +70,18 @@ func TestOutputBuffer_MaxSizeEviction(t *testing.T) {
 	}
 }
 
-func TestOutputBuffer_Subscribe(t *testing.T) {
-	buf := NewOutputBuffer()
-	ch := buf.Subscribe()
-	defer buf.Unsubscribe(ch)
-
-	buf.Put(Message{
+func TestOutputBuffer_RecordIsAuditOnly(t *testing.T) {
+	buf := NewOutputBufferWithConfig(10, 1, 1, true, nil)
+	defer buf.Stop()
+	buf.Record(Message{
 		Request:  &types.ParsedRequest{ConnectionID: "c1"},
 		Decision: &types.Decision{Action: types.ALLOW},
 	})
-
-	select {
-	case <-ch:
-		// ok
-	case <-time.After(100 * time.Millisecond):
-		t.Error("subscriber did not receive notification")
+	if buf.Len() != 1 {
+		t.Fatalf("Len() = %d, want 1", buf.Len())
 	}
-}
-
-func TestOutputBuffer_SubscribeNoBlock(t *testing.T) {
-	buf := NewOutputBuffer()
-	ch := buf.Subscribe()
-	defer buf.Unsubscribe(ch)
-
-	for i := 0; i < 10; i++ {
-		buf.Put(Message{
-			Request:  &types.ParsedRequest{ConnectionID: "c1"},
-			Decision: &types.Decision{Action: types.ALLOW},
-		})
-	}
-
-	select {
-	case <-ch:
-		// ok - notification received (may be coalesced)
-	default:
-		// also ok - notification channel non-blocking
+	time.Sleep(20 * time.Millisecond)
+	if buf.SenderLen() != 0 {
+		t.Fatalf("Record unexpectedly queued a backend effect: sender len=%d", buf.SenderLen())
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"Threshold/client/collector"
+	"Threshold/pkg/dynkey"
 	pb "Threshold/pkg/proto/pb"
 )
 
@@ -30,7 +31,7 @@ type LocalProxy struct {
 	mu           sync.RWMutex
 	connections  map[string]*connState
 	dialOpts     []grpc.DialOption // 新增
-
+	dynamicKey   *dynkey.Manager
 }
 
 type connState struct {
@@ -49,7 +50,7 @@ type Config struct {
 	UserID     string
 	OSType     string
 	DialOpts   []grpc.DialOption // 新增
-
+	DynamicKey *dynkey.Manager
 }
 
 func New(cfg Config) *LocalProxy {
@@ -61,6 +62,7 @@ func New(cfg Config) *LocalProxy {
 		osType:      cfg.OSType,
 		connections: make(map[string]*connState),
 		dialOpts:    cfg.DialOpts,
+		dynamicKey:  cfg.DynamicKey,
 	}
 }
 func (p *LocalProxy) Start() error {
@@ -82,10 +84,13 @@ func (p *LocalProxy) Start() error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	p.listenAddr = lis.Addr().String()
+	boundAddr := lis.Addr().String()
+	p.mu.Lock()
+	p.listenAddr = boundAddr
+	p.mu.Unlock()
 	p.grpcServer = grpc.NewServer()
 	pb.RegisterSecurityProxyServer(p.grpcServer, p)
-	log.Printf("[CLIENT] proxy listening on %s", p.listenAddr)
+	log.Printf("[CLIENT] proxy listening on %s", boundAddr)
 	return p.grpcServer.Serve(lis)
 }
 func (p *LocalProxy) Stop() {
@@ -104,6 +109,20 @@ func (p *LocalProxy) EstablishConnection(ctx context.Context, req *pb.Connection
 	// 设置默认协议：如果未指定，视为 HTTP（IDV Client 场景）
 	if req.Protocol == "" {
 		req.Protocol = "http"
+	}
+	if p.dynamicKey != nil {
+		nonce, token, signErr := p.dynamicKey.SignConnection(dynkey.ConnectionFacts{
+			UserID: req.UserId, DeviceUUID: req.DeviceUuid, IP: req.Ip,
+			OSType: req.OsType, Timestamp: req.Timestamp,
+			Protocol: req.Protocol, TargetAddr: req.TargetAddr,
+		})
+		if signErr != nil {
+			return nil, signErr
+		}
+		req.AuthMode = dynkey.ConnectionAuthMode
+		req.AuthVersion = dynkey.ConnectionAuthVersion
+		req.AuthNonce = nonce
+		req.AuthToken = token
 	}
 	resp, err := p.serverClient.EstablishConnection(ctx, req)
 	if err != nil {
@@ -211,6 +230,8 @@ func (p *LocalProxy) SubscribeNotify(req *pb.NotifyRequest, stream pb.SecurityPr
 // TODO 这里有些接口是需要管理才可以操作的，比如说将用户注册到白名单，这里后续一定要加上鉴权的操作
 
 func (p *LocalProxy) ListenAddr() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.listenAddr
 }
 
@@ -226,10 +247,24 @@ func (p *LocalProxy) ListDevices(ctx context.Context, req *pb.ListDevicesRequest
 	return p.serverClient.ListDevices(ctx, req)
 }
 
-// injectProxyHeaders 在 HTTP 请求的 header 区域末尾注入 X-Proxy-* 指纹头。
-// 只注入请求中尚不存在的字段，避免重复。
+// injectProxyHeaders replaces every client-supplied X-Proxy identity header
+// with values bound to the admitted LocalProxy connection. Preserving an
+// existing value would let a local application impersonate another device to
+// an upstream that consumes these headers.
 func injectProxyHeaders(raw []byte, deviceUUID, osType, clientIP string) ([]byte, error) {
-	s := string(raw)
+	parts := strings.SplitN(string(raw), "\r\n\r\n", 2)
+	lines := strings.Split(parts[0], "\r\n")
+	if len(lines) == 0 {
+		return raw, fmt.Errorf("invalid HTTP request")
+	}
+	filtered := []string{lines[0]}
+	for _, line := range lines[1:] {
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "x-proxy-uuid:") || strings.HasPrefix(lower, "x-proxy-os:") || strings.HasPrefix(lower, "x-proxy-ip:") {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
 
 	headers := []struct {
 		key   string
@@ -240,36 +275,16 @@ func injectProxyHeaders(raw []byte, deviceUUID, osType, clientIP string) ([]byte
 		{"X-Proxy-IP", clientIP},
 	}
 
-	// 检查哪些头已经存在
-	needInject := false
 	for _, h := range headers {
-		if h.value != "" && !strings.Contains(s, h.key+":") {
-			needInject = true
-			break
+		if h.value != "" {
+			filtered = append(filtered, h.key+": "+h.value)
 		}
 	}
-	if !needInject {
-		return raw, nil
+	result := strings.Join(filtered, "\r\n") + "\r\n\r\n"
+	if len(parts) == 2 {
+		result += parts[1]
 	}
-
-	// 构造要注入的头部行
-	var injectLines string
-	for _, h := range headers {
-		if h.value != "" && !strings.Contains(s, h.key+":") {
-			injectLines += h.key + ": " + h.value + "\r\n"
-		}
-	}
-
-	// 在 \r\n\r\n（header 结束标记）前插入
-	idx := strings.Index(s, "\r\n\r\n")
-	if idx >= 0 {
-		// 在空行前注入
-		result := s[:idx] + "\r\n" + injectLines + s[idx:]
-		return []byte(result), nil
-	}
-
-	// 没有 body，追加到末尾
-	return []byte(strings.TrimRight(s, "\r\n") + "\r\n" + injectLines + "\r\n"), nil
+	return []byte(result), nil
 }
 
 // injectTCPFingerprint 在 TCP 字节流前添加指纹头（原型）

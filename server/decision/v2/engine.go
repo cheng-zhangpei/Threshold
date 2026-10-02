@@ -18,9 +18,9 @@ import (
 //	Layer 3: Decide — 置信度加权 + 代价敏感阈值 → 最终决策
 //
 // 设计原则：
-//   - 无状态纯函数：输入上下文 → 输出决策，不持有跨请求状态
-//   - BaselineStore 是唯一的有状态组件（时序基线），但不参与决策逻辑
-//   - 可配置：因子权重、阈值、代价模型均可通过 YAML 配置
+//   - Evaluate 不学习当前样本；只读画像与基线产生可解释的动作
+//   - 异步 Analyzer 负责窗口、执行姿态与可信样本学习
+//   - 因子权重、阈值、代价模型由启动 YAML 配置并校验
 type Engine struct {
 	cfg        EngineConfig
 	factors    []FactorFunc
@@ -47,7 +47,11 @@ func NewDefaultEngine(portraitStore *portrait.Store) *Engine {
 func (e *Engine) Evaluate(ctx *types.ConnectionContext, history []*types.ConnectionSummary, riskLevel types.RiskLevel) *types.Decision {
 	var profile *portrait.UserProfile
 	if e.portrait != nil {
-		profile = e.portrait.GetProfile(ctx.UserID)
+		var err error
+		profile, err = e.portrait.GetProfileChecked(ctx.UserID)
+		if err != nil {
+			return &types.Decision{Action: types.BLOCK_DEVICE, RuleID: "PORTRAIT_PROFILE_READ_FAILED", Reason: err.Error()}
+		}
 	}
 	input := &EvaluateInput{
 		Ctx: ctx, History: history, RiskLevel: riskLevel,
@@ -61,7 +65,7 @@ func (e *Engine) Evaluate(ctx *types.ConnectionContext, history []*types.Connect
 
 	// Layer 2+3: 软评估 + 决策
 	assessment := e.score(input)
-	return e.decide(assessment, riskLevel)
+	return e.decide(input.Ctx.DeviceUUID, assessment, riskLevel)
 }
 
 // Assess 执行 Layer 1 + Layer 2，返回完整评估（不含最终决策）
@@ -96,6 +100,7 @@ func (e *Engine) Assess(ctx *types.ConnectionContext, history []*types.Connectio
 // filter Layer 1: 硬规则过滤
 // 命中即返回决策，未命中返回 nil
 func (e *Engine) filter(input *EvaluateInput) *types.Decision {
+	events := input.Ctx.EventsSnapshot()
 	// R1: 设备黑名单
 	if e.portrait != nil && e.portrait.IsBlacklisted(input.Ctx.DeviceUUID) {
 		log.Printf("[FILTER] device blacklisted: uuid=%s", input.Ctx.DeviceUUID)
@@ -106,14 +111,17 @@ func (e *Engine) filter(input *EvaluateInput) *types.Decision {
 		}
 	}
 
-	// R2: 连续暴力破解
+	// R2: 可信结果事件中的连续失败；成功事件重置计数。
 	failCount := 0
-	for _, ev := range input.Ctx.Events {
+	for _, ev := range events {
 		if ev.OpType == "login_failed" {
 			failCount++
 		}
+		if ev.OpType == "login_succeeded" {
+			failCount = 0
+		}
 	}
-	if failCount >= 5 {
+	if e.cfg.LoginFailureThreshold > 0 && failCount >= e.cfg.LoginFailureThreshold {
 		log.Printf("[FILTER] brute force: uuid=%s failures=%d", input.Ctx.DeviceUUID, failCount)
 		return &types.Decision{
 			Action: types.BLOCK_LOGIN,
@@ -124,12 +132,12 @@ func (e *Engine) filter(input *EvaluateInput) *types.Decision {
 
 	// R3: 批量删除（>= 3）
 	deleteCount := 0
-	for _, ev := range input.Ctx.Events {
-		if ev.OpType == "image.delete" || ev.OpType == "DELETE" {
+	for _, ev := range events {
+		if isDeleteEvent(ev.OpType) {
 			deleteCount++
 		}
 	}
-	if deleteCount >= 3 {
+	if e.cfg.DeleteThreshold > 0 && deleteCount >= e.cfg.DeleteThreshold {
 		log.Printf("[FILTER] bulk delete: uuid=%s count=%d", input.Ctx.DeviceUUID, deleteCount)
 		return &types.Decision{
 			Action: types.BLOCK_DEVICE,
@@ -139,9 +147,15 @@ func (e *Engine) filter(input *EvaluateInput) *types.Decision {
 	}
 
 	// R4: 连续违规（最近 3 次连接全部有告警）
-	if len(input.History) >= 3 {
+	deviceHistory := make([]*types.ConnectionSummary, 0, len(input.History))
+	for _, summary := range input.History {
+		if summary.DeviceUUID == input.Ctx.DeviceUUID || summary.DeviceUUID == "" {
+			deviceHistory = append(deviceHistory, summary)
+		}
+	}
+	if len(deviceHistory) >= 3 {
 		allFlagged := true
-		for _, s := range input.History[len(input.History)-3:] {
+		for _, s := range deviceHistory[len(deviceHistory)-3:] {
 			if len(s.FlagsTriggered) == 0 {
 				allFlagged = false
 				break
@@ -163,23 +177,41 @@ func (e *Engine) filter(input *EvaluateInput) *types.Decision {
 // score Layer 2: 风险因子评估 + 时序异常检测
 func (e *Engine) score(input *EvaluateInput) *RiskAssessment {
 	assessment := &RiskAssessment{
-		DataPoints: len(input.History),
+		DataPoints: 0,
+	}
+	// 置信度使用可信累计样本，不受最近历史窗口长度限制。
+	if baseline := e.baseline.GetBaseline(input.Ctx.DeviceUUID); baseline != nil {
+		assessment.DataPoints = baseline.TotalConnections
+	}
+	if input.Profile != nil && input.Profile.TrustedConnections > assessment.DataPoints {
+		assessment.DataPoints = input.Profile.TrustedConnections
+	}
+	if assessment.DataPoints == 0 {
+		for _, summary := range input.History {
+			if len(summary.FlagsTriggered) == 0 && (summary.DeviceUUID == "" || summary.DeviceUUID == input.Ctx.DeviceUUID) {
+				assessment.DataPoints++
+			}
+		}
 	}
 
 	totalWeight := 0.0
 	weightedSum := 0.0
 	coveredFactors := 0
+	enabledFactors := 0
 
 	for _, factorFn := range e.factors {
 		f := factorFn(input)
-		// 检查是否启用
-		if !e.isFactorEnabled(f.Name) {
+		weight, enabled := e.factorPolicy(f.Name, f.Weight)
+		if !enabled || weight <= 0 {
 			continue
 		}
+		f.Weight = weight
+		enabledFactors++
+		f.Weighted = f.Score * weight
 		assessment.Factors = append(assessment.Factors, f)
 		totalWeight += f.Weight
 		weightedSum += f.Weighted
-		if f.Score > 0 {
+		if f.Available {
 			coveredFactors++
 		}
 	}
@@ -189,22 +221,17 @@ func (e *Engine) score(input *EvaluateInput) *RiskAssessment {
 		assessment.RiskScore = math.Min(weightedSum/totalWeight, 1.0)
 	}
 
-	// 时序异常加分
-	anomalies, anomalyScore := e.baseline.DetectAnomalies(
-		input.Ctx.DeviceUUID,
-		0, // hour will be filled by factor
-		float64(len(input.Ctx.Events)),
-		input.Ctx.WriteRatio(),
-	)
-	assessment.Anomalies = anomalies
-	if anomalyScore > 0 {
-		assessment.RiskScore = math.Min(assessment.RiskScore+anomalyScore*0.2, 1.0)
+	// 时序异常仅由 frequency_anomaly 因子计权，避免同一证据重复加分。
+	for _, factor := range assessment.Factors {
+		if factor.Name == "frequency_anomaly" && factor.Triggered {
+			assessment.Anomalies = append(assessment.Anomalies, factor.Detail)
+		}
 	}
 
 	// 计算置信度
-	factorCoverage := 1.0
-	if len(e.factors) > 0 {
-		factorCoverage = float64(coveredFactors) / float64(len(e.factors))
+	factorCoverage := 0.0
+	if enabledFactors > 0 {
+		factorCoverage = float64(coveredFactors) / float64(enabledFactors)
 	}
 	assessment.Confidence = e.confidence.Compute(assessment.DataPoints, factorCoverage)
 
@@ -215,7 +242,7 @@ func (e *Engine) score(input *EvaluateInput) *RiskAssessment {
 }
 
 // decide Layer 3: 代价敏感决策
-func (e *Engine) decide(assessment *RiskAssessment, riskLevel types.RiskLevel) *types.Decision {
+func (e *Engine) decide(deviceUUID string, assessment *RiskAssessment, riskLevel types.RiskLevel) *types.Decision {
 	d := e.cfg.Decision
 
 	// 静态风险等级调制
@@ -255,20 +282,22 @@ func (e *Engine) decide(assessment *RiskAssessment, riskLevel types.RiskLevel) *
 			assessment.RiskScore, assessment.Confidence, effectiveScore)
 	}
 
-	log.Printf("[DECIDE] uuid=%s risk=%.3f conf=%.3f eff=%.3f action=%s reason=%s",
-		"", assessment.RiskScore, assessment.Confidence, effectiveScore,
-		decision.Action, decision.Reason)
+	if decision.Action != types.ALLOW {
+		log.Printf("[DECIDE] uuid=%s risk=%.3f conf=%.3f eff=%.3f action=%s reason=%s",
+			deviceUUID, assessment.RiskScore, assessment.Confidence, effectiveScore,
+			decision.Action, decision.Reason)
+	}
 
 	return decision
 }
 
-func (e *Engine) isFactorEnabled(name string) bool {
+func (e *Engine) factorPolicy(name string, fallbackWeight float64) (float64, bool) {
 	for _, fc := range e.cfg.Factors {
 		if fc.Name == name {
-			return fc.Enable
+			return fc.Weight, fc.Enable
 		}
 	}
-	return true // 未配置的默认启用
+	return fallbackWeight, true
 }
 
 // Baseline 基线存储（供外部更新）
@@ -279,4 +308,12 @@ func (e *Engine) Baseline() *BaselineStore {
 // UpdateBaseline 用连接摘要更新基线
 func (e *Engine) UpdateBaseline(summary *types.ConnectionSummary) {
 	e.baseline.Update(summary)
+}
+
+// ObserveConnection implements the common completed-connection observer.
+func (e *Engine) ObserveConnection(summary *types.ConnectionSummary) {
+	// 告警证据不能被重新学习为正常习惯。
+	if len(summary.FlagsTriggered) == 0 {
+		e.UpdateBaseline(summary)
+	}
 }

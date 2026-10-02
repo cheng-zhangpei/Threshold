@@ -4,7 +4,7 @@ import (
 	"Threshold/server/security/authz"
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
-	"Threshold/server/security/sagedomain"
+	"Threshold/server/security/runtimeplugin"
 	"Threshold/server/security/upstream"
 	"bufio"
 	"bytes"
@@ -19,21 +19,22 @@ import (
 
 const maxBodySize = 1 << 20 // 1MB: HTTP body 大小上限
 
-// sageDecisionTimeout is the per-request budget for the full SAGE
-// Decide → Commit/Abort round-trip.  The SAGE sidecar applies its own
-// per-RPC timeout; this outer deadline prevents a stuck sidecar from
-// holding the HTTP adapter mutex indefinitely.
-const sageDecisionTimeout = 5 * time.Second
-
 type HTTPAdapter struct {
-	router    *upstream.Router
-	pools     *upstream.PoolManager
-	injector  *identity.Injector
-	whitelist *authz.Whitelist
-	scrubber  *filter.Scrubber
-	tokenMgr  *authz.TokenManager
-	sage      *sagedomain.Resolver
-	enforcer  sagedomain.Enforcer
+	router         *upstream.Router
+	injector       *identity.Injector
+	whitelist      *authz.Whitelist
+	scrubber       *filter.Scrubber
+	tokenMgr       *authz.TokenManager
+	runtimePlugins *runtimeplugin.Manager
+	sender         *Sender
+}
+
+// WithRuntimePlugins installs the fully activated external Runtime plugin
+// manager. Configuration and remote readiness are verified before this adapter
+// becomes visible to requests.
+func (a *HTTPAdapter) WithRuntimePlugins(manager *runtimeplugin.Manager) *HTTPAdapter {
+	a.runtimePlugins = manager
+	return a
 }
 
 func NewHTTPAdapter(
@@ -46,18 +47,16 @@ func NewHTTPAdapter(
 ) *HTTPAdapter {
 	return &HTTPAdapter{
 		router:    router,
-		pools:     pools,
 		injector:  injector,
 		whitelist: whitelist,
 		scrubber:  scrubber,
 		tokenMgr:  tokenMgr,
+		sender:    NewSender(pools),
 	}
 }
 
-// WithSAGE installs the already-validated domain resolver and its transactional
-// enforcer. Keeping this explicit prevents accidental partial data-path setup.
-func (a *HTTPAdapter) WithSAGE(resolver *sagedomain.Resolver, enforcer sagedomain.Enforcer) *HTTPAdapter {
-	a.sage, a.enforcer = resolver, enforcer
+func (a *HTTPAdapter) withSender(sender *Sender) *HTTPAdapter {
+	a.sender = sender
 	return a
 }
 
@@ -72,7 +71,6 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 	if err != nil {
 		return &ForwardResponse{Err: fmt.Errorf("parse HTTP: %w", err)}
 	}
-
 	// ========================================================
 	// Phase 1: 双向路由解析
 	// ========================================================
@@ -144,60 +142,33 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 		}
 		return &ForwardResponse{Err: fmt.Errorf("cross-app denied: %s → %s", srcID, destApp.ID)}
 	}
-
-	// Phase 2.5: resolve a real HTTP request to an action declared in an active
-	// SAGE domain. SR authorization is necessary but does not bypass this
-	// pre-effect decision point.
-	var sageToken *sagedomain.DecisionToken
-	var sageCommitMode sagedomain.CommitMode
-	var sageCtx context.Context
-	var sageCancel context.CancelFunc
-	if a.sage != nil {
-		sageCtx, sageCancel = context.WithTimeout(context.Background(), sageDecisionTimeout)
-		defer sageCancel()
-
-		match, resolveErr := a.sage.Resolve(sagedomain.Request{AppID: destApp.ID, Method: parsed.Method, Path: parsed.Path, Body: parsed.Body})
-		if resolveErr != nil {
-			return &ForwardResponse{Err: fmt.Errorf("SAGE resolve: %w", resolveErr)}
+	// 这里正式进入插件化的生态，在这行注释之前是fixed的逻辑。这个逻辑是不能变的，是我们Threshold单节点的可信根。
+	// Phase 2.5a: invoke the generic out-of-process Runtime plugin selected by
+	// trusted AppID/method/path bindings. A configured scope is fail-closed:
+	// unmodeled operations, timeouts and malformed replies never reach backend.
+	var pluginDecision runtimeplugin.Decision
+	if a.runtimePlugins != nil {
+		requestID := fmt.Sprintf("%s:%d", req.ConnID, time.Now().UnixNano())
+		// 这个函数会路由，将req路由到对应的client去发送
+		pluginDecision, err = a.runtimePlugins.Decide(context.Background(), runtimeplugin.Request{
+			RequestID: requestID, ConnID: req.ConnID, DeviceUUID: req.DeviceUUID, AppID: destApp.ID,
+			Target: req.Target, Protocol: "http", Method: parsed.Method, Path: parsed.Path, Body: parsed.Body,
+		})
+		if err != nil {
+			return &ForwardResponse{Err: fmt.Errorf("runtime plugin deny: %w", err)}
 		}
-		switch match.Outcome {
-		case sagedomain.OutcomeBypass:
-		case sagedomain.OutcomeUnmodeled, sagedomain.OutcomeStale:
-			return &ForwardResponse{Err: fmt.Errorf("SAGE deny: %s: %s", match.Outcome, match.Reason)}
-		case sagedomain.OutcomeMatched:
-			if a.enforcer == nil {
-				return &ForwardResponse{Err: fmt.Errorf("SAGE deny: matched domain %q has no enforcer", match.DomainID)}
+		if !pluginDecision.Allowed {
+			return &ForwardResponse{Err: fmt.Errorf("runtime plugin %s deny: %s", pluginDecision.PluginName, pluginDecision.Reason)}
+		}
+		if pluginDecision.Token != nil && pluginDecision.CommitMode == runtimeplugin.CommitBeforeEffect {
+			if commitErr := a.runtimePlugins.Commit(context.Background(), *pluginDecision.Token); commitErr != nil {
+				abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = a.runtimePlugins.Abort(abortCtx, *pluginDecision.Token)
+				abortCancel()
+				return &ForwardResponse{Err: fmt.Errorf("runtime plugin durable pre-commit failed before backend effect: %w", commitErr)}
 			}
-			decision, decideErr := a.enforcer.Decide(sageCtx, match)
-			if decideErr != nil {
-				return &ForwardResponse{Err: fmt.Errorf("SAGE Decide: %w", decideErr)}
-			}
-			if !decision.Allowed {
-				return &ForwardResponse{Err: fmt.Errorf("SAGE deny: %s", decision.Reason)}
-			}
-			if decision.Token == nil {
-				return &ForwardResponse{Err: fmt.Errorf("SAGE deny: allow decision has no transaction token")}
-			}
-			sageToken = decision.Token
-			sageCommitMode = match.CommitMode
-		default:
-			return &ForwardResponse{Err: fmt.Errorf("SAGE deny: unknown resolver outcome %q", match.Outcome)}
 		}
 	}
-	// SAGE's union-flow state is monotone. The default DTFC protocol commits
-	// the conservative post-state before any backend effect. A crash can then
-	// leave extra taint (availability/BBR cost), but never an unrecorded effect.
-	if sageToken != nil && sageCommitMode == sagedomain.CommitModeTaintFirst {
-		if commitErr := a.enforcer.Commit(sageCtx, *sageToken); commitErr != nil {
-			// P0 fix: Commit failed while SAGE still holds a pending decision.
-			// Abort it so the domain is not permanently blocked.
-			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer abortCancel()
-			_ = a.enforcer.Abort(abortCtx, *sageToken)
-			return &ForwardResponse{Err: fmt.Errorf("SAGE durable pre-commit failed before backend effect: %w", commitErr)}
-		}
-	}
-
 	scrubRes := <-scrubCh
 	finalHeaders := a.injector.Inject(scrubRes.headers, destApp.ID)
 	fullReq := encodeHTTP(parsed.Method, parsed.RawURI, parsed.Host, finalHeaders, parsed.Body)
@@ -206,16 +177,16 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 	// ========================================================
 	resp, err := a.forward(destApp.ID, fullReq)
 	if err != nil {
-		if sageToken != nil {
+		if pluginDecision.Token != nil && pluginDecision.CommitMode == runtimeplugin.CommitAfterEffect {
 			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer abortCancel()
-			_ = a.enforcer.Abort(abortCtx, *sageToken)
+			_ = a.runtimePlugins.Abort(abortCtx, *pluginDecision.Token)
+			abortCancel()
 		}
 		return &ForwardResponse{Err: err}
 	}
-	if sageToken != nil && sageCommitMode == sagedomain.CommitModeEffectFirstLegacy {
-		if commitErr := a.enforcer.Commit(sageCtx, *sageToken); commitErr != nil {
-			return &ForwardResponse{Err: fmt.Errorf("backend effect completed but SAGE Commit failed: %w", commitErr)}
+	if pluginDecision.Token != nil && pluginDecision.CommitMode == runtimeplugin.CommitAfterEffect {
+		if commitErr := a.runtimePlugins.Commit(context.Background(), *pluginDecision.Token); commitErr != nil {
+			return &ForwardResponse{Err: fmt.Errorf("backend effect completed but runtime plugin Commit failed: %w", commitErr)}
 		}
 	}
 	// ========================================================
@@ -241,46 +212,7 @@ func (a *HTTPAdapter) validateCrossAppToken(headers map[string]string, from, to,
 }
 
 func (a *HTTPAdapter) forward(appID string, data []byte) ([]byte, error) {
-	conn, backend, err := a.pools.Get(appID)
-	if err != nil {
-		return nil, fmt.Errorf("pool get %s: %w", appID, err)
-	}
-
-	if _, err := conn.Write(data); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("write to %s: %w", backend, err)
-	}
-
-	// HTTP/1.1 responses are self-delimiting (Content-Length or chunked).  Do
-	// not half-close the write side or read until EOF: either action prevents
-	// the upstream pool from reusing a healthy persistent connection.
-	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("read from %s: %w", backend, err)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 10<<20+1))
-	_ = response.Body.Close()
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("read body from %s: %w", backend, err)
-	}
-	if len(body) > 10<<20 {
-		conn.Close()
-		return nil, fmt.Errorf("response too large: %d bytes", len(body))
-	}
-	response.Body = io.NopCloser(bytes.NewReader(body))
-	var encoded bytes.Buffer
-	if err := response.Write(&encoded); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("encode response from %s: %w", backend, err)
-	}
-	if response.Close {
-		conn.Close()
-	} else {
-		a.pools.Put(appID, backend, conn)
-	}
-	return encoded.Bytes(), nil
+	return a.sender.RoundTripHTTP(appID, data)
 }
 
 // ============================================================

@@ -8,9 +8,19 @@ import (
 
 	"Threshold/pkg/storage"
 	"Threshold/pkg/types"
+	"Threshold/server/alert"
 	"Threshold/server/decision"
+	"Threshold/server/output"
 	"Threshold/server/portrait"
 )
+
+func newTestDispatchManager(cfg DispatcherConfig) *DispatchManager {
+	return NewDispatchManager(
+		cfg,
+		output.NewOutputBufferWithConfig(1024, 1, 16, false, nil),
+		alert.NewAlertQueue(),
+	)
+}
 
 func newTestStore(t *testing.T) storage.Store {
 	t.Helper()
@@ -148,7 +158,7 @@ func TestTaskStore_PendingCount(t *testing.T) {
 
 func TestDispatchManager_EnqueueAndProcess(t *testing.T) {
 	store := newTestStore(t)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             2,
 			MaxWorkers:             8,
@@ -163,7 +173,7 @@ func TestDispatchManager_EnqueueAndProcess(t *testing.T) {
 	defer dm.Shutdown()
 
 	parsed := newTestParsedRequest("c1", "GET", "/api/cloud/public/images")
-	decision := dm.Enqueue(parsed, types.L0)
+	decision := dm.Enqueue(parsed, types.L0, "")
 
 	if decision.Action != types.ALLOW {
 		t.Errorf("action = %d, want ALLOW", decision.Action)
@@ -175,7 +185,7 @@ func TestDispatchManager_EnqueueAndProcess(t *testing.T) {
 
 func TestDispatchManager_ConcurrentEnqueue(t *testing.T) {
 	store := newTestStore(t)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             4,
 			MaxWorkers:             16,
@@ -196,7 +206,7 @@ func TestDispatchManager_ConcurrentEnqueue(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			parsed := newTestParsedRequest("c", "POST", "/api/vms/start")
-			decision := dm.Enqueue(parsed, types.L1)
+			decision := dm.Enqueue(parsed, types.L1, "")
 			if decision == nil {
 				t.Error("nil decision")
 			}
@@ -212,7 +222,7 @@ func TestDispatchManager_ConcurrentEnqueue(t *testing.T) {
 
 func TestDispatchManager_OverflowToStorage(t *testing.T) {
 	store := newTestStore(t)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             1,
 			MaxWorkers:             2,
@@ -234,7 +244,7 @@ func TestDispatchManager_OverflowToStorage(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			parsed := newTestParsedRequest("c", "POST", "/api/vms/start")
-			dm.Enqueue(parsed, types.L1)
+			dm.Enqueue(parsed, types.L1, "")
 		}()
 	}
 	wg.Wait()
@@ -250,7 +260,7 @@ func TestDispatchManager_OverflowToStorage(t *testing.T) {
 
 func TestDispatchManager_ScaleUp(t *testing.T) {
 	store := newTestStore(t)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             1,
 			MaxWorkers:             8,
@@ -277,7 +287,7 @@ func TestDispatchManager_ScaleUp(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			parsed := newTestParsedRequest("c", "POST", "/api/vms/start")
-			dm.Enqueue(parsed, types.L1)
+			dm.Enqueue(parsed, types.L1, "")
 		}()
 	}
 
@@ -298,7 +308,7 @@ func TestDispatchManager_ScaleUp(t *testing.T) {
 func TestDispatch_WithEngine_StaticRisk_L0_Allow(t *testing.T) {
 	store := newTestStore(t)
 	decisionFn := newEngineDecisionFn(store)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             2,
 			MaxWorkers:             8,
@@ -311,7 +321,7 @@ func TestDispatch_WithEngine_StaticRisk_L0_Allow(t *testing.T) {
 	defer dm.Shutdown()
 
 	parsed := newTestParsedRequest("c-l0", "GET", "/api/cloud/public/images")
-	decision := dm.Enqueue(parsed, types.L0)
+	decision := dm.Enqueue(parsed, types.L0, "")
 
 	if decision.Action != types.ALLOW {
 		t.Errorf("L0 action = %d, want ALLOW", decision.Action)
@@ -323,7 +333,7 @@ func TestDispatch_WithEngine_StaticRisk_L0_Allow(t *testing.T) {
 
 func TestDispatch_WithEngine_StaticRisk_L1_Audit(t *testing.T) {
 	store := newTestStore(t)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             2,
 			MaxWorkers:             8,
@@ -342,7 +352,7 @@ func TestDispatch_WithEngine_StaticRisk_L1_Audit(t *testing.T) {
 	defer dm.Shutdown()
 
 	parsed := newTestParsedRequest("c-l1", "POST", "/api/vms/start")
-	decision := dm.Enqueue(parsed, types.L1)
+	decision := dm.Enqueue(parsed, types.L1, "")
 
 	if decision.Action != types.AUDIT {
 		t.Errorf("L1 action = %d, want AUDIT (R99)", decision.Action)
@@ -352,7 +362,7 @@ func TestDispatch_WithEngine_StaticRisk_L1_Audit(t *testing.T) {
 func TestDispatch_WithEngine_StaticRisk_L2_Alert(t *testing.T) {
 	store := newTestStore(t)
 	decisionFn := newEngineDecisionFn(store)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             2,
 			MaxWorkers:             8,
@@ -365,7 +375,7 @@ func TestDispatch_WithEngine_StaticRisk_L2_Alert(t *testing.T) {
 	defer dm.Shutdown()
 
 	parsed := newTestParsedRequest("c-l2", "DELETE", "/api/cloud/public/images")
-	decision := dm.Enqueue(parsed, types.L2)
+	decision := dm.Enqueue(parsed, types.L2, "")
 
 	if decision.Action != types.ALERT {
 		t.Errorf("L2 action = %d, want ALERT (R99)", decision.Action)
@@ -376,7 +386,7 @@ func TestDispatch_WithEngine_R07_BulkDelete(t *testing.T) {
 	store := newTestStore(t)
 	ps := portrait.NewStore(store)
 	engine := decision.NewEngine(ps)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             1,
 			MaxWorkers:             2,
@@ -394,7 +404,7 @@ func TestDispatch_WithEngine_R07_BulkDelete(t *testing.T) {
 	defer dm.Shutdown()
 
 	parsed := newTestParsedRequest("c-del", "DELETE", "/api/cloud/public/images")
-	decision := dm.Enqueue(parsed, types.L1)
+	decision := dm.Enqueue(parsed, types.L1, "")
 
 	if decision.Action != types.BLOCK_DEVICE {
 		t.Errorf("action = %d, want BLOCK_DEVICE", decision.Action)
@@ -408,7 +418,7 @@ func TestDispatch_WithEngine_R08_UploadThenStart(t *testing.T) {
 	store := newTestStore(t)
 	ps := portrait.NewStore(store)
 	engine := decision.NewEngine(ps)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             1,
 			MaxWorkers:             2,
@@ -425,7 +435,7 @@ func TestDispatch_WithEngine_R08_UploadThenStart(t *testing.T) {
 	defer dm.Shutdown()
 
 	parsed := newTestParsedRequest("c-upload", "POST", "/api/cloud/public/images")
-	decision := dm.Enqueue(parsed, types.L1)
+	decision := dm.Enqueue(parsed, types.L1, "")
 
 	if decision.Action != types.QUARANTINE_AND_ALERT {
 		t.Errorf("action = %d, want QUARANTINE_AND_ALERT", decision.Action)
@@ -435,7 +445,7 @@ func TestDispatch_WithEngine_R08_UploadThenStart(t *testing.T) {
 func TestDispatch_WithEngine_NormalGet_Allow(t *testing.T) {
 	store := newTestStore(t)
 	decisionFn := newEngineDecisionFn(store)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             2,
 			MaxWorkers:             8,
@@ -448,7 +458,7 @@ func TestDispatch_WithEngine_NormalGet_Allow(t *testing.T) {
 	defer dm.Shutdown()
 
 	parsed := newTestParsedRequest("c-get", "GET", "/api/cloud/public/images")
-	decision := dm.Enqueue(parsed, types.L0)
+	decision := dm.Enqueue(parsed, types.L0, "")
 
 	if decision.Action != types.ALLOW {
 		t.Errorf("action = %d, want ALLOW", decision.Action)
@@ -458,7 +468,7 @@ func TestDispatch_WithEngine_NormalGet_Allow(t *testing.T) {
 func TestDispatch_WithEngine_ConcurrentMixedRisk(t *testing.T) {
 	store := newTestStore(t)
 	decisionFn := newEngineDecisionFn(store)
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             4,
 			MaxWorkers:             8,
@@ -495,7 +505,7 @@ func TestDispatch_WithEngine_ConcurrentMixedRisk(t *testing.T) {
 				parsed = newTestParsedRequest("c", "POST", "/api/unknown")
 				risk = types.L1
 			}
-			decision := dm.Enqueue(parsed, risk)
+			decision := dm.Enqueue(parsed, risk, "")
 			mu.Lock()
 			results[decision.Action]++
 			mu.Unlock()
@@ -525,7 +535,7 @@ func TestDispatch_WithEngine_OverflowPreservesDecision(t *testing.T) {
 	store := newTestStore(t)
 	decisionFn := newEngineDecisionFn(store)
 
-	dm := NewDispatchManager(DispatcherConfig{
+	dm := newTestDispatchManager(DispatcherConfig{
 		Policy: PoolPolicy{
 			MinWorkers:             1,
 			MaxWorkers:             2,
@@ -549,7 +559,7 @@ func TestDispatch_WithEngine_OverflowPreservesDecision(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			parsed := newTestParsedRequest("c", "DELETE", "/api/cloud/public/images")
-			decision := dm.Enqueue(parsed, types.L2)
+			decision := dm.Enqueue(parsed, types.L2, "")
 			mu.Lock()
 			decisions[decision.Action]++
 			mu.Unlock()

@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package threshold.runtime.plugin.v1;
+option go_package = "Threshold/pkg/proto/pb";
+
+// RuntimePlugin is the only gRPC data-plane contract that a configurable
+// external Security Runtime plugin must implement. The plugin runs out of
+// process; Threshold remains responsible for authentication, trusted routing,
+// scope selection and the concrete backend effect.
+service RuntimePlugin {
+  rpc GetInfo(PluginInfoRequest) returns (PluginInfoReply);
+  rpc Configure(PluginConfigureRequest) returns (PluginConfigureReply);
+  rpc GetStatus(PluginStatusRequest) returns (PluginStatusReply);
+  rpc Decide(PluginDecisionRequest) returns (PluginDecisionReply);
+  rpc Commit(PluginFinalizeRequest) returns (PluginFinalizeReply);
+  rpc Abort(PluginFinalizeRequest) returns (PluginFinalizeReply);
+}
+
+message PluginInfoRequest {}
+
+message PluginInfoReply {
+  string name = 1;
+  string version = 2;
+  string api_version = 3;
+  repeated string capabilities = 4;
+}
+
+// Configuration is opaque to Threshold. It is loaded from the operator
+// supplied config_file and sent once while a new Runtime generation is built.
+message PluginConfigureRequest {
+  string instance_id = 1;
+  string generation = 2;
+  string config_format = 3;
+  bytes configuration = 4;
+}
+
+message PluginConfigureReply {
+  bool ready = 1;
+  string reason = 2;
+  string active_generation = 3;
+}
+
+message PluginStatusRequest { string instance_id = 1; }
+
+message PluginStatusReply {
+  string instance_id = 1;
+  string active_generation = 2;
+  bool ready = 3;
+  string reason = 4;
+}
+
+message PluginRequestContext {
+  string request_id = 1;
+  string connection_id = 2;
+  string device_uuid = 3;
+  string app_id = 4;
+  string target = 5;
+  string protocol = 6;
+}
+
+// Namespace and name identify an operator-declared action. parameters_json is
+// derived only from trusted path/body selectors in Threshold configuration.
+message PluginOperation {
+  string namespace = 1;
+  string name = 2;
+  string method = 3;
+  string path = 4;
+  string parameters_json = 5;
+  string body_json = 6;
+}
+
+message PluginDecisionRequest {
+  string instance_id = 1;
+  string expected_generation = 2;
+  PluginRequestContext context = 3;
+  PluginOperation operation = 4;
+}
+
+enum PluginDecision {
+  PLUGIN_DECISION_UNSPECIFIED = 0;
+  PLUGIN_DECISION_ALLOW = 1;
+  PLUGIN_DECISION_DENY = 2;
+}
+
+message PluginDecisionReply {
+  PluginDecision decision = 1;
+  string reason = 2;
+  string transaction_id = 3;
+  string active_generation = 4;
+  map<string, string> metadata = 5;
+}
+
+message PluginFinalizeRequest {
+  string instance_id = 1;
+  string expected_generation = 2;
+  string transaction_id = 3;
+  string request_id = 4;
+}
+
+message PluginFinalizeReply {
+  bool success = 1;
+  string reason = 2;
+  string active_generation = 3;
+}

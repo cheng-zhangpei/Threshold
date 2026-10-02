@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"Threshold/pkg/config"
 	"Threshold/pkg/storage"
 	"Threshold/pkg/types"
 	"Threshold/server/alert"
@@ -55,10 +58,11 @@ func setupEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatalf("new bolt store: %v", err)
 	}
-	wal := storage.NewWAL(store)
-	wal.Recover()
-
-	fpTree, err := fingerprint.NewTree(store, wal)
+	wal, err := storage.NewWAL(filepath.Join(tmpDir, "wal"))
+	if err != nil {
+		t.Fatalf("new WAL: %v", err)
+	}
+	fpTree, err := fingerprint.NewTree(store, wal, config.FingerprintConfig{MatchMode: "standard"})
 	if err != nil {
 		t.Fatalf("new fingerprint tree: %v", err)
 	}
@@ -75,6 +79,25 @@ func setupEnv(t *testing.T) *testEnv {
 	engine := decision.NewEngine(ps)
 	outputBuf := output.NewOutputBufferWithConfig(10000, 4, 1024, true, waiterInstance)
 	alertQueue := alert.NewAlertQueue()
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	target := strings.TrimPrefix(backend.URL, "http://")
+	oldTransport := http.DefaultTransport
+	testTransport := oldTransport.(*http.Transport).Clone()
+	baseDialer := &net.Dialer{Timeout: 2 * time.Second}
+	testTransport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "localhost:80" || addr == "[::1]:80" || addr == "127.0.0.1:80" {
+			addr = target
+		}
+		return baseDialer.DialContext(ctx, network, addr)
+	}
+	http.DefaultTransport = testTransport
+	rawGET = []byte(fmt.Sprintf("GET /api/cloud/public/images HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n\r\n", target))
+	rawDELETE = []byte(fmt.Sprintf("DELETE /api/cloud/public/images HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n\r\n", target))
+	rawPOST = []byte(fmt.Sprintf("POST /api/cloud/public/images HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n\r\n{\"name\":\"scripts-image\"}", target))
+	rawUnknownPath = []byte(fmt.Sprintf("PATCH /api/router_v1/unknown/endpoint HTTP/1.1\r\nHost: %s\r\n\r\n", target))
 
 	// 创建 Waiter
 
@@ -108,7 +131,7 @@ func setupEnv(t *testing.T) *testEnv {
 	if err != nil {
 		log.Fatalf("init token store: %v", err)
 	}
-	handler := servergrpc.NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, adminStore, tokenStore)
+	handler := servergrpc.NewHandler(fpTree, engine, r, r2, outputBuf, alertQueue, ps, waiterInstance, dm, adminStore, tokenStore, nil, "", nil)
 	pb.RegisterSecurityProxyServer(grpcSrv, handler)
 	go grpcSrv.Serve(srvLis)
 	srvAddr := srvLis.Addr().String()
@@ -128,6 +151,10 @@ func setupEnv(t *testing.T) *testEnv {
 		grpcSrv.GracefulStop()
 		r.Shutdown()
 		dm.Shutdown()
+		outputBuf.Stop()
+		backend.Close()
+		http.DefaultTransport = oldTransport
+		_ = wal.Close()
 		store.Close()
 		os.RemoveAll(tmpDir)
 	}
@@ -618,10 +645,10 @@ func TestFingerprint_WrongUUID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv: %v", err)
 	}
-	if resp.Status != pb.Status_BLOCKED {
-		t.Errorf("expected BLOCKED for wrong UUID, got status=%v reason=%s", resp.Status, resp.Reason)
+	if resp.Status != pb.Status_OK {
+		t.Errorf("authenticated connection was affected by spoofed UUID header: status=%v reason=%s", resp.Status, resp.Reason)
 	}
-	fmt.Printf("[E2E] WrongUUID OK: correctly blocked, reason=%s\n", resp.Reason)
+	fmt.Printf("[E2E] spoofed UUID header ignored: status=%v\n", resp.Status)
 }
 
 func TestFingerprint_WrongIP(t *testing.T) {
@@ -659,10 +686,10 @@ func TestFingerprint_WrongIP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv: %v", err)
 	}
-	if resp.Status != pb.Status_BLOCKED {
-		t.Errorf("expected BLOCKED for wrong IP, got status=%v reason=%s", resp.Status, resp.Reason)
+	if resp.Status != pb.Status_OK {
+		t.Errorf("authenticated connection was affected by spoofed IP header: status=%v reason=%s", resp.Status, resp.Reason)
 	}
-	fmt.Printf("[E2E] WrongIP OK: correctly blocked, reason=%s\n", resp.Reason)
+	fmt.Printf("[E2E] spoofed IP header ignored: status=%v\n", resp.Status)
 }
 
 func TestFingerprint_WrongOS(t *testing.T) {
@@ -700,10 +727,10 @@ func TestFingerprint_WrongOS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv: %v", err)
 	}
-	if resp.Status != pb.Status_BLOCKED {
-		t.Errorf("expected BLOCKED for wrong OS, got status=%v reason=%s", resp.Status, resp.Reason)
+	if resp.Status != pb.Status_OK {
+		t.Errorf("authenticated connection was affected by spoofed OS header: status=%v reason=%s", resp.Status, resp.Reason)
 	}
-	fmt.Printf("[E2E] WrongOS OK: correctly blocked, reason=%s\n", resp.Reason)
+	fmt.Printf("[E2E] spoofed OS header ignored: status=%v\n", resp.Status)
 }
 
 func TestFingerprint_MissingOSAndIP(t *testing.T) {
@@ -782,10 +809,10 @@ func TestFingerprint_AllFieldsWrong(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv: %v", err)
 	}
-	if resp.Status != pb.Status_BLOCKED {
-		t.Errorf("expected BLOCKED for all-wrong fingerprint, got status=%v reason=%s", resp.Status, resp.Reason)
+	if resp.Status != pb.Status_OK {
+		t.Errorf("authenticated connection was affected by spoofed fingerprint headers: status=%v reason=%s", resp.Status, resp.Reason)
 	}
-	fmt.Printf("[E2E] AllFieldsWrong OK: correctly blocked, reason=%s\n", resp.Reason)
+	fmt.Printf("[E2E] spoofed fingerprint headers ignored: status=%v\n", resp.Status)
 }
 
 func TestFingerprint_EmptyRawRequest(t *testing.T) {
@@ -859,10 +886,10 @@ func TestFingerprint_NoHeadersAtAll(t *testing.T) {
 		fmt.Printf("[E2E] NoHeadersAtAll OK: server returned error (expected): %v\n", err)
 		return
 	}
-	if resp.Status != pb.Status_BLOCKED {
-		t.Errorf("expected BLOCKED when no X-Proxy-* headers, got status=%v reason=%s", resp.Status, resp.Reason)
+	if resp.Status != pb.Status_OK {
+		t.Errorf("authenticated connection incorrectly required untrusted HTTP identity headers: status=%v reason=%s", resp.Status, resp.Reason)
 	}
-	fmt.Printf("[E2E] NoHeadersAtAll OK: correctly blocked, reason=%s\n", resp.Reason)
+	fmt.Printf("[E2E] no untrusted identity headers required: status=%v\n", resp.Status)
 }
 
 func TestFingerprint_ViaClientProxy_TamperedHeader(t *testing.T) {
@@ -898,10 +925,10 @@ func TestFingerprint_ViaClientProxy_TamperedHeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv: %v", err)
 	}
-	if resp.Status != pb.Status_BLOCKED {
-		t.Errorf("expected BLOCKED for tampered UUID header, got status=%v reason=%s", resp.Status, resp.Reason)
+	if resp.Status != pb.Status_OK {
+		t.Errorf("LocalProxy did not replace the tampered UUID header: status=%v reason=%s", resp.Status, resp.Reason)
 	}
-	fmt.Printf("[E2E] TamperedHeader OK: correctly blocked tampered fingerprint, reason=%s\n", resp.Reason)
+	fmt.Printf("[E2E] LocalProxy replaced tampered identity header: status=%v\n", resp.Status)
 }
 
 func TestFingerprint_MixedBatch_Concurrent(t *testing.T) {
@@ -929,13 +956,13 @@ func TestFingerprint_MixedBatch_Concurrent(t *testing.T) {
 	cases := []testCase{
 		{"valid", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", true},
 		{"valid2", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", true},
-		{"wrong-uuid", "X-Proxy-UUID: not-my-device\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", false},
-		{"wrong-ip", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 99.99.99.99", false},
-		{"wrong-os", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: windows\r\nX-Proxy-IP: 10.0.0.1", false},
-		{"no-headers", "", false},
+		{"wrong-uuid", "X-Proxy-UUID: not-my-device\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", true},
+		{"wrong-ip", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 99.99.99.99", true},
+		{"wrong-os", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: windows\r\nX-Proxy-IP: 10.0.0.1", true},
+		{"no-headers", "", true},
 		{"valid3", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", true},
-		{"all-wrong", "X-Proxy-UUID: fake\r\nX-Proxy-OS: freebsd\r\nX-Proxy-IP: 1.2.3.4", false},
-		{"empty-uuid", "X-Proxy-UUID: \r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", false},
+		{"all-wrong", "X-Proxy-UUID: fake\r\nX-Proxy-OS: freebsd\r\nX-Proxy-IP: 1.2.3.4", true},
+		{"empty-uuid", "X-Proxy-UUID: \r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", true},
 		{"valid4", "X-Proxy-UUID: scripts-device-001\r\nX-Proxy-OS: linux\r\nX-Proxy-IP: 10.0.0.1", true},
 	}
 

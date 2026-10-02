@@ -50,6 +50,18 @@ func main() {
 		cmdReload(originalArgs[2:])
 	case "runtime-status":
 		cmdRuntimeStatus(originalArgs[2:])
+	case "app":
+		cmdApp(originalArgs[2:])
+	case "portrait":
+		cmdPortrait(originalArgs[2:])
+	case "cross-token":
+		cmdCrossToken(originalArgs[2:])
+	case "set-auth":
+		cmdSetAuth(originalArgs[2:])
+	case "show-auth":
+		cmdShowAuth(originalArgs[2:])
+	case "list-auth":
+		cmdListAuth(originalArgs[2:])
 	case "ca":
 		cmdCA(originalArgs[2:])
 	case "cert":
@@ -75,6 +87,9 @@ Commands:
   list         List all registered devices
   reload       Hot-reload security runtime configuration
   runtime-status  Show sidecar and SAGE domain runtime state
+  app          Manage application routing resources
+  portrait     List or clear asynchronous isolation postures
+  cross-token  Issue a token for a configured cross-App rule
   set-auth     Set device authentication mode (mtls or dynamic_key)
   show-auth    Show device authentication mode
   list-auth    List all device authentication modes
@@ -91,6 +106,9 @@ Examples:
   adminctl list -server 127.0.0.1:50051
   adminctl reload -server 127.0.0.1:50051 [-config /path/to/config.yaml]
   adminctl runtime-status -server 127.0.0.1:50051
+  adminctl app list -server 127.0.0.1:50051
+  adminctl app upsert -id app-a -domains app-a.example.com -backends 10.0.1.10:8080
+  adminctl cross-token issue -from app-a -to app-b -path /api/b/jobs -method POST
   adminctl set-auth -server 127.0.0.1:50051 -uuid my-device -mode dynamic_key
   adminctl show-auth -server 127.0.0.1:50051 -uuid my-device
   adminctl list-auth -server 127.0.0.1:50051
@@ -440,24 +458,43 @@ func cmdList(args []string) {
 func cmdReload(args []string) {
 	fs := flag.NewFlagSet("reload", flag.ExitOnError)
 	server := fs.String("server", "127.0.0.1:50051", "server address")
-	cfgPath := fs.String("config", "", "config file path (empty = server default)")
+	cfgPath := fs.String("config", "./config/server.yaml", "local server YAML to submit")
+	expectedVersion := fs.Int64("expected-version", -1, "required current version; -1 queries it before applying")
 	fs.Parse(args)
 
+	tk := mustLoadToken()
+	raw, err := os.ReadFile(*cfgPath)
+	if err != nil {
+		log.Fatalf("Read config: %v", err)
+	}
 	client, conn := connect(*server)
 	defer conn.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	version := *expectedVersion
+	if version < 0 {
+		statusResp, err := client.GetSecurityRuntimeStatus(ctx, &pb.GetSecurityRuntimeStatusRequest{Token: tk})
+		if err != nil {
+			log.Fatalf("Query current Runtime version: %v", err)
+		}
+		if !statusResp.Enabled {
+			log.Fatalf("Security Runtime unavailable: %s", statusResp.Reason)
+		}
+		version = int64(statusResp.ConfigVersion)
+	}
 
 	resp, err := client.ReloadSecurityRuntime(ctx, &pb.ReloadSecurityRuntimeRequest{
-		ConfigPath: *cfgPath,
+		Token:           tk,
+		ConfigYaml:      raw,
+		ExpectedVersion: uint64(version),
 	})
 	if err != nil {
 		log.Fatalf("RPC error: %v", err)
 	}
 	if resp.Success {
 		ts := time.UnixMilli(resp.ReloadedAt).Format("2006-01-02 15:04:05")
-		fmt.Printf("Security runtime reloaded successfully at %s\n", ts)
+		fmt.Printf("Security runtime applied: version=%d sha256=%s at %s\n", resp.Version, resp.ConfigSha256, ts)
 	} else {
 		fmt.Fprintf(os.Stderr, "Reload failed: %s\n", resp.Reason)
 		os.Exit(1)
@@ -481,7 +518,9 @@ func cmdRuntimeStatus(args []string) {
 	if !resp.Enabled {
 		log.Fatalf("Security Runtime unavailable: %s", resp.Reason)
 	}
-	fmt.Println("Security Runtime: enabled")
+	fmt.Printf("Security Runtime: enabled (config_version=%d applied_at=%s)\n",
+		resp.ConfigVersion, time.UnixMilli(resp.ConfigAppliedAt).Format("2006-01-02 15:04:05"))
+	fmt.Printf("Config SHA-256: %s\n", resp.ConfigSha256)
 	fmt.Println("Sidecars:")
 	if len(resp.Sidecars) == 0 {
 		fmt.Println("  (none)")
@@ -499,6 +538,207 @@ func cmdRuntimeStatus(args []string) {
 			item.Name, item.Sidecar, item.Kind, item.Ready, item.Generation, item.ScopeAppId, item.ScopePathPrefix, item.CommitMode)
 		fmt.Printf("    endpoint=%s config_sha256=%s\n", item.Endpoint, item.ConfigSha256)
 	}
+}
+
+// ============================================================
+// app — resource-oriented application control plane
+// ============================================================
+
+func cmdApp(args []string) {
+	if len(args) == 0 {
+		fmt.Println("Usage: adminctl app <get|list|upsert|delete> [flags]")
+		return
+	}
+	switch args[0] {
+	case "get":
+		cmdAppGet(args[1:])
+	case "list":
+		cmdAppList(args[1:])
+	case "upsert":
+		cmdAppUpsert(args[1:])
+	case "delete":
+		cmdAppDelete(args[1:])
+	default:
+		log.Fatalf("unknown app subcommand %q", args[0])
+	}
+}
+
+func cmdAppGet(args []string) {
+	fs := flag.NewFlagSet("app get", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	id := fs.String("id", "", "application ID")
+	fs.Parse(args)
+	if *id == "" {
+		log.Fatal("-id is required")
+	}
+	client, conn := connect(*server)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := client.GetApp(ctx, &pb.GetAppRequest{Token: mustLoadToken(), Id: *id})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	if !resp.Found {
+		log.Fatalf("Get App failed: %s", resp.Reason)
+	}
+	printApp(resp.App, resp.Version)
+}
+
+func cmdAppList(args []string) {
+	fs := flag.NewFlagSet("app list", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	fs.Parse(args)
+	client, conn := connect(*server)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := client.ListApps(ctx, &pb.ListAppsRequest{Token: mustLoadToken()})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	if resp.Reason != "" {
+		log.Fatalf("List Apps failed: %s", resp.Reason)
+	}
+	for _, app := range resp.Apps {
+		printApp(app, resp.Version)
+	}
+	if len(resp.Apps) == 0 {
+		fmt.Printf("No Apps configured (version=%d).\n", resp.Version)
+	}
+}
+
+func cmdAppUpsert(args []string) {
+	fs := flag.NewFlagSet("app upsert", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	id := fs.String("id", "", "application ID")
+	domains := fs.String("domains", "", "comma-separated domains")
+	paths := fs.String("paths", "", "comma-separated path patterns")
+	backends := fs.String("backends", "", "comma-separated host:port backends")
+	subnet := fs.String("subnet", "", "allowed target CIDR")
+	lbPolicy := fs.String("lb-policy", "round_robin", "load-balancing policy")
+	localAddr := fs.String("pool-local-addr", "", "pool source address")
+	maxPerHost := fs.Int("pool-max-per-host", 0, "maximum pooled connections per backend")
+	minIdle := fs.Int("pool-min-idle", 0, "minimum idle connections per backend")
+	maxLifetime := fs.String("pool-max-lifetime", "", "maximum connection lifetime")
+	maxIdle := fs.String("pool-max-idle", "", "maximum idle duration")
+	cleanupMode := fs.String("pool-cleanup-mode", "", "cleanup mode")
+	expected := fs.Int64("expected-version", -1, "current Runtime revision; -1 queries it first")
+	fs.Parse(args)
+	if *id == "" || *backends == "" {
+		log.Fatal("-id and -backends are required")
+	}
+	client, conn := connect(*server)
+	defer conn.Close()
+	token := mustLoadToken()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	version := resolveAppVersion(ctx, client, token, *expected)
+	app := &pb.AppResource{
+		Id: *id, Domains: splitCSV(*domains), Paths: splitCSV(*paths), Backends: splitCSV(*backends),
+		Subnet: *subnet, LbPolicy: *lbPolicy,
+	}
+	if *localAddr != "" || *maxPerHost != 0 || *minIdle != 0 || *maxLifetime != "" || *maxIdle != "" || *cleanupMode != "" {
+		app.Pool = &pb.AppPoolConfig{LocalAddr: *localAddr, MaxPerHost: int32(*maxPerHost), MinIdle: int32(*minIdle), MaxLifetime: *maxLifetime, MaxIdle: *maxIdle, CleanupMode: *cleanupMode}
+	}
+	resp, err := client.UpsertApp(ctx, &pb.UpsertAppRequest{Token: token, ExpectedVersion: version, App: app})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	printAppMutation("upsert", *id, resp)
+}
+
+func cmdAppDelete(args []string) {
+	fs := flag.NewFlagSet("app delete", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	id := fs.String("id", "", "application ID")
+	expected := fs.Int64("expected-version", -1, "current Runtime revision; -1 queries it first")
+	fs.Parse(args)
+	if *id == "" {
+		log.Fatal("-id is required")
+	}
+	client, conn := connect(*server)
+	defer conn.Close()
+	token := mustLoadToken()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	version := resolveAppVersion(ctx, client, token, *expected)
+	resp, err := client.DeleteApp(ctx, &pb.DeleteAppRequest{Token: token, ExpectedVersion: version, Id: *id})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	printAppMutation("delete", *id, resp)
+}
+
+func resolveAppVersion(ctx context.Context, client pb.SecurityProxyClient, token string, requested int64) uint64 {
+	if requested >= 0 {
+		return uint64(requested)
+	}
+	resp, err := client.ListApps(ctx, &pb.ListAppsRequest{Token: token})
+	if err != nil {
+		log.Fatalf("Query App revision: %v", err)
+	}
+	if resp.Reason != "" {
+		log.Fatalf("Query App revision: %s", resp.Reason)
+	}
+	return resp.Version
+}
+
+func splitCSV(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
+}
+
+func printApp(app *pb.AppResource, version uint64) {
+	fmt.Printf("App %s (version=%d)\n", app.GetId(), version)
+	fmt.Printf("  domains=%v paths=%v backends=%v subnet=%s lb_policy=%s\n", app.GetDomains(), app.GetPaths(), app.GetBackends(), app.GetSubnet(), app.GetLbPolicy())
+}
+
+func printAppMutation(operation, id string, resp *pb.AppMutationResponse) {
+	if !resp.Success {
+		log.Fatalf("App %s failed: %s", operation, resp.Reason)
+	}
+	fmt.Printf("App %s %s: version=%d sha256=%s\n", id, operation, resp.Version, resp.ConfigSha256)
+}
+
+func cmdCrossToken(args []string) {
+	if len(args) == 0 || args[0] != "issue" {
+		log.Fatal("Usage: adminctl cross-token issue -from APP -to APP -path PATH -method METHOD")
+	}
+	fs := flag.NewFlagSet("cross-token issue", flag.ExitOnError)
+	server := fs.String("server", "127.0.0.1:50051", "server address")
+	from := fs.String("from", "", "source application ID")
+	to := fs.String("to", "", "destination application ID")
+	path := fs.String("path", "", "exact request path")
+	method := fs.String("method", "", "HTTP method")
+	fs.Parse(args[1:])
+	if *from == "" || *to == "" || *path == "" || *method == "" {
+		log.Fatal("-from, -to, -path and -method are required")
+	}
+	client, conn := connect(*server)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := client.IssueCrossAppToken(ctx, &pb.IssueCrossAppTokenRequest{
+		Token: mustLoadToken(), FromApp: *from, ToApp: *to, Path: *path, Method: strings.ToUpper(*method),
+	})
+	if err != nil {
+		log.Fatalf("RPC error: %v", err)
+	}
+	if !resp.Success {
+		log.Fatalf("Issue cross-App token failed: %s", resp.Reason)
+	}
+	fmt.Printf("Cross-App token (config_version=%d expires_at=%s):\n%s\n", resp.ConfigVersion,
+		time.Unix(resp.ExpiresAt, 0).Format(time.RFC3339), resp.CrossAppToken)
 }
 
 // ============================================================
@@ -623,7 +863,13 @@ func connect(addr string) (pb.SecurityProxyClient, *grpc.ClientConn) {
 
 	var opts []grpc.DialOption
 
-	if _, err := os.Stat(clientCertPath); err == nil {
+	if _, err := os.Stat(caCertPath); err == nil {
+		// The data/control gRPC endpoint uses server-authenticated TLS. Retain
+		// optional client certificate loading for compatibility with older mTLS
+		// deployments, but no client certificate is required by the new server.
+		if _, certErr := os.Stat(clientCertPath); certErr != nil {
+			clientCertPath, clientKeyPath = "", ""
+		}
 		tlsCfg, err := pki.ClientTLSConfig(clientCertPath, clientKeyPath, caCertPath)
 		if err != nil {
 			log.Fatalf("client TLS config: %v", err)

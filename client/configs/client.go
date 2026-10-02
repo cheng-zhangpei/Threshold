@@ -1,6 +1,7 @@
 package configs
 
 import (
+	"Threshold/pkg/dynkey"
 	"fmt"
 	"os"
 
@@ -22,6 +23,9 @@ type ClientConfig struct {
 
 	// TLS 配置（全局生效）
 	TLS TLSConfig `yaml:"tls"`
+
+	// DynamicKey authenticates Mode1/Mode2 ConnectionInit over one-way TLS.
+	DynamicKey dynkey.Config `yaml:"dynamic_key"`
 
 	// 模式一：原生 gRPC 代理（为 IDV Client 服务）
 	Proxy struct {
@@ -91,6 +95,15 @@ func LoadClientConfig(path string) (*ClientConfig, error) {
 	}
 	if cfg.UserID == "" {
 		cfg.UserID = "default-user"
+	}
+	if cfg.DynamicKey.RotationSeconds <= 0 {
+		cfg.DynamicKey.RotationSeconds = 60
+	}
+	if cfg.DynamicKey.ToleranceBuckets <= 0 {
+		cfg.DynamicKey.ToleranceBuckets = 1
+	}
+	if cfg.DynamicKey.MasterSecretEnv == "" {
+		cfg.DynamicKey.MasterSecretEnv = "THRESHOLD_MASTER_SECRET"
 	}
 	return &cfg, nil
 }

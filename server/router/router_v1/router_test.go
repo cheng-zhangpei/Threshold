@@ -15,7 +15,7 @@ type mockDispatcher struct {
 	lastLevel types.RiskLevel
 }
 
-func (m *mockDispatcher) Enqueue(parsed *types.ParsedRequest, riskLevel types.RiskLevel) *types.Decision {
+func (m *mockDispatcher) Enqueue(parsed *types.ParsedRequest, riskLevel types.RiskLevel, _ string) *types.Decision {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.enqueued = true
@@ -176,7 +176,15 @@ func TestRouter_RouteAsync_Backpressure(t *testing.T) {
 	table := NewOperationRiskTable()
 	out := output.NewOutputBuffer()
 	dispatch := &mockDispatcher{}
-	r := NewRouter(table, out, dispatch, 1, 2)
+	// Build the queue without consumers so capacity cannot be drained between
+	// filling it and asserting the non-blocking backpressure result.
+	r := &Router{
+		riskTable: table,
+		output:    out,
+		dispatch:  dispatch,
+		inputCh:   make(chan routeRequest, 2),
+		done:      make(chan struct{}),
+	}
 	defer r.Shutdown()
 
 	parsed := &types.ParsedRequest{ConnectionID: "c4", Method: "POST", Path: "/api/vms/start"}

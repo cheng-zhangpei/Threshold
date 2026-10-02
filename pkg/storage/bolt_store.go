@@ -41,6 +41,7 @@ func NewBoltStore(path string) (*BoltStore, error) {
 			BucketSeq,
 			BucketAdminTokens,
 			BucketAdminCreds,
+			BucketControlPlane,
 		} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return fmt.Errorf("create bucket %s: %w", name, err)
