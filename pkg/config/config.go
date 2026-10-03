@@ -221,6 +221,9 @@ func ParseServerConfig(data []byte) (*ServerConfig, error) {
 	if err := ValidateDistributedConfig(cfg.Distributed); err != nil {
 		return nil, fmt.Errorf("distributed config: %w", err)
 	}
+	if err := cfg.SecurityRuntime.ClusterSecurity.Validate(); err != nil {
+		return nil, fmt.Errorf("security runtime: %w", err)
+	}
 	if err := ValidatePortraitConfig(cfg.Portrait); err != nil {
 		return nil, fmt.Errorf("portrait config: %w", err)
 	}

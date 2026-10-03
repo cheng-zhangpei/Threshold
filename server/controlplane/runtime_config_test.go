@@ -92,6 +92,43 @@ func TestRuntimeConfigManagerApplyPersistsAndRestores(t *testing.T) {
 	}
 }
 
+func TestRuntimeConfigSecurityModePersistsAndSurvivesAppUpdate(t *testing.T) {
+	bolt, err := storage.NewBoltStore(filepath.Join(t.TempDir(), "mode.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bolt.Close()
+	store, _ := storage.NewLocalVersionedStore(bolt)
+	m, err := NewRuntimeConfigManager(context.Background(), store, &recordingRuntime{}, config.SecurityRuntimeConfig{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(context.Background(), 1, []byte("security_runtime:\n  enabled: true\n  cluster_security:\n    mode: relaxed\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpsertApp(context.Background(), 2, upstream.AppConfig{ID: "test", Domains: []string{"test.local"}, Backends: []string{"127.0.0.1:8080"}}); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewRuntimeConfigManager(context.Background(), store, &recordingRuntime{}, config.SecurityRuntimeConfig{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, _, err := decodeRuntimeConfig(restored.CommittedSeed().Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := parseRuntimeConfigYAML(meta.ConfigYAML)
+	if err != nil || cfg.SecurityRuntime.ClusterSecurity.EffectiveMode() != config.ClusterSecurityRelaxed || restored.Snapshot().Version != 3 {
+		t.Fatal("App update/restore lost shared security mode", cfg, err)
+	}
+	if _, err := restored.Apply(context.Background(), 3, []byte("security_runtime:\n  enabled: true\n  cluster_security:\n    mode: invalid\n")); err == nil {
+		t.Fatal("invalid dynamic mode accepted")
+	}
+	if restored.Snapshot().Version != 3 {
+		t.Fatal("invalid mode advanced version")
+	}
+}
+
 func TestRuntimeConfigManagerRejectsStaleAndInvalidUpdates(t *testing.T) {
 	bolt, err := storage.NewBoltStore(filepath.Join(t.TempDir(), "control.db"))
 	if err != nil {

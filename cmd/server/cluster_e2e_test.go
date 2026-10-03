@@ -151,7 +151,11 @@ func TestFiveServerProcessesExpansionFailoverConfig(t *testing.T) {
 	testServerProcessesRealPolicyConsensus(t, true)
 }
 
-func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool) {
+func TestThreeServerProcessesStrictRelaxedSecurity(t *testing.T) {
+	testServerProcessesRealPolicyConsensus(t, false, true)
+}
+
+func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, securityModes ...bool) {
 	if testing.Short() {
 		t.Skip("three real server processes")
 	}
@@ -387,6 +391,172 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool) {
 		if err != nil || r.Version < 2 {
 			t.Fatalf("replicated admin token/route missing on %d: %+v %v", id, r, err)
 		}
+	}
+	if len(securityModes) > 0 && securityModes[0] {
+		// Change the COMMON versioned posture via the real adminctl reload API.
+		// Never edit each Pod's own startup YAML to emulate a dynamic change.
+		modeVersion := uint64(3)
+		applyMode := func(current uint64, mode string) {
+			t.Helper()
+			raw, err := os.ReadFile(nodes[1].config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg config.ServerConfig
+			if err := yaml.Unmarshal(raw, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			cfg.SecurityRuntime.ClusterSecurity.Mode = mode
+			cfg.SecurityRuntime.Upstream.Apps[0].Backends = []string{bAddr}
+			raw, err = yaml.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "submitted-mode.yaml")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			runCLI("reload", "-server", nodes[current].grpc, "-config", path, "-expected-version", fmt.Sprint(modeVersion))
+			modeVersion++
+		}
+		assertModePublished := func(id uint64, mode string) {
+			t.Helper()
+			eventually(t, "mode publication missing", func() bool {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				r, err := nodes[id].client.ListApps(ctx, &pb.ListAppsRequest{Token: adminToken})
+				if err != nil || r.Version != modeVersion {
+					return false
+				}
+				// ListApps goes through Sync, thus confirms the entire common
+				// policy generation is locally materialized. Check its mode log.
+				logRaw, _ := os.ReadFile(filepath.Join(nodes[id].dir, "child-output.log"))
+				for _, line := range strings.Split(string(logRaw), "\n") {
+					if strings.Contains(line, "cluster security published: mode="+mode) && strings.Contains(line, fmt.Sprintf("runtime_version=%d", modeVersion)) {
+						return true
+					}
+				}
+				return false
+			})
+		}
+		findHealthyLeader := func(exclude uint64) uint64 {
+			var found uint64
+			eventually(t, "no healthy majority leader", func() bool {
+				for id := uint64(1); id <= 3; id++ {
+					if id == exclude {
+						continue
+					}
+					r := status(id)
+					if r != nil && r.Leader == id && health(id, "ready") == 200 {
+						found = id
+						return true
+					}
+				}
+				return false
+			})
+			return found
+		}
+		leader = findHealthyLeader(0)
+		applyMode(leader, config.ClusterSecurityRelaxed)
+		for id := uint64(1); id <= 3; id++ {
+			assertModePublished(id, config.ClusterSecurityRelaxed)
+		}
+		// Invalid mode and stale version must not silently weaken security or
+		// overwrite the shared posture, even though data-plane reads are local.
+		for _, raw := range [][]byte{[]byte("security_runtime:\n  enabled: true\n  cluster_security:\n    mode: typo\n"), []byte("security_runtime:\n  enabled: true\n")} {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			r, err := nodes[leader].client.ReloadSecurityRuntime(ctx, &pb.ReloadSecurityRuntimeRequest{Token: adminToken, ExpectedVersion: modeVersion - 1, ConfigYaml: raw})
+			cancel()
+			if err == nil && r.Success {
+				t.Fatal("invalid/stale mode mutation succeeded")
+			}
+		}
+		for _, n := range nodes {
+			stopChild(n)
+		}
+		for _, n := range nodes {
+			startChild(t, n)
+		}
+		for id := uint64(1); id <= 3; id++ {
+			assertModePublished(id, config.ClusterSecurityRelaxed)
+		}
+		leader = findHealthyLeader(0)
+		blocked[leader].Store(true)
+		if health(leader, "live") != 200 || health(leader, "ready") != 503 {
+			t.Fatal("relaxed mode weakened readiness")
+		}
+		if raw, ok := request(leader); !ok || !strings.Contains(raw, "BACKEND_B") {
+			t.Fatal("relaxed partition did not use local policy")
+		}
+		newLeader := findHealthyLeader(leader)
+		runCLI("unregister", "-server", nodes[newLeader].grpc, "-uuid", "cluster-device")
+		for id := uint64(1); id <= 3; id++ {
+			if id != leader {
+				// Relaxed followers do not promise immediate visibility when a
+				// write returns on the leader. First prove local publication via
+				// strict management Sync, then require business rejection.
+				eventually(t, "healthy relaxed replica never applied revocation", func() bool {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					r, err := nodes[id].client.ListDevices(ctx, &pb.ListDevicesRequest{Token: adminToken})
+					return err == nil && len(r.Devices) == 0
+				})
+				if _, ok := request(id); ok {
+					t.Fatal("majority did not revoke device")
+				}
+			}
+		}
+		if raw, ok := request(leader); !ok || !strings.Contains(raw, "BACKEND_B") {
+			t.Fatal("relaxed stale-policy window was not exercised")
+		}
+		if !streamProbe(t, nodes[leader].tcp, bAddr, manager) {
+			t.Fatal("relaxed v3 admission still forced quorum")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		r, err := nodes[leader].client.RegisterDevice(ctx, &pb.RegisterDeviceRequest{Token: adminToken, DeviceUuid: "forbidden-minority", OsType: "linux", Ip: "127.0.0.1"})
+		cancel()
+		if err == nil && r.Success {
+			t.Fatal("relaxed minority accepted management mutation")
+		}
+		applyMode(newLeader, config.ClusterSecurityStrict)
+		// The disconnected replica CANNOT learn a mode tightening out of thin
+		// air; explicitly preserve and test that boundary rather than claiming
+		// cluster-wide strictness as soon as the majority accepted the change.
+		if _, ok := request(leader); !ok {
+			t.Fatal("isolated replica unexpectedly learned new mode")
+		}
+		blocked[leader].Store(false)
+		for id := uint64(1); id <= 3; id++ {
+			assertModePublished(id, config.ClusterSecurityStrict)
+			if _, ok := request(id); ok {
+				t.Fatal("healed node admitted revoked device")
+			}
+			if streamProbe(t, nodes[id].tcp, bAddr, manager) {
+				t.Fatal("strict v3 admitted revoked device")
+			}
+		}
+		leader = findHealthyLeader(0)
+		runCLI("register", "-server", nodes[leader].grpc, "-uuid", "cluster-device", "-os", "linux", "-ip", "127.0.0.1")
+		for id := uint64(1); id <= 3; id++ {
+			eventually(t, "strict recovery backend missing", func() bool { raw, ok := request(id); return ok && strings.Contains(raw, "BACKEND_B") })
+		}
+		blocked[leader].Store(true)
+		before := backendA.Load() + backendB.Load()
+		if _, ok := request(leader); ok {
+			t.Fatal("strict mode reused a local policy under partition")
+		}
+		if streamProbe(t, nodes[leader].tcp, bAddr, manager) {
+			t.Fatal("strict v3 bypassed quorum")
+		}
+		if backendA.Load()+backendB.Load() != before {
+			t.Fatal("strict partition caused backend effect")
+		}
+		blocked[leader].Store(false)
+		for id := uint64(1); id <= 3; id++ {
+			eventually(t, "strict readiness did not recover", func() bool { return health(id, "ready") == 200 })
+		}
+		t.Logf("mode evidence: adminctl strict->relaxed->strict, restart, stale-revocation window, management denied on minority, Mode2/v3 actual backend effects; version=%d", modeVersion)
+		return
 	}
 	blocked[leader].Store(true)
 	if health(leader, "live") != 200 || health(leader, "ready") != 503 {

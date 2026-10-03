@@ -163,6 +163,9 @@ func (n *Node) AuthorizeStream(ctx context.Context, req StreamRequest) (*StreamP
 // SetPolicyGate is startup-only and must run before accepting connections.
 func (n *Node) SetPolicyGate(gate func(context.Context) error) { n.policyGate = gate }
 
+// SyncPolicy applies the configured business-admission policy. Strict mode
+// waits for quorum/publication; relaxed mode uses a complete local generation.
+// This is not the management/readiness Sync API and does not mutate membership.
 func (n *Node) SyncPolicy(ctx context.Context) error {
 	if n.policyGate != nil {
 		return n.policyGate(ctx)

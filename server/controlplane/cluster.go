@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"Threshold/pkg/config"
 	"Threshold/pkg/storage"
 	"Threshold/pkg/types"
 	"Threshold/server/admin"
@@ -18,7 +20,8 @@ import (
 )
 
 // Cluster materializes authoritative Raft resources into replica-local caches.
-// No cache is a serving proof: Sync always establishes a quorum barrier first.
+// Sync always establishes a quorum barrier for management/readiness. Admit
+// additionally supports explicit relaxed data-plane use of a local publication.
 type Cluster struct {
 	Group             *consensus.Group
 	Host              *consensus.Host
@@ -36,6 +39,15 @@ type Cluster struct {
 	wg                sync.WaitGroup
 	lastError         string
 	propose           func(context.Context, consensus.Command) (consensus.Result, error)
+	publication       atomic.Pointer[policyPublication]
+}
+
+// Publish mode only after the entire committed generation is materialized.
+// A bad/partial reload must never be treated as a usable relaxed cache.
+type policyPublication struct {
+	mode        string
+	index       uint64
+	unavailable bool
 }
 
 func StartCluster(group *consensus.Group, host *consensus.Host, manager *RuntimeConfigManager, fp *fingerprint.Tree, a *admin.Store, t *token.Store, proposer ...func(context.Context, consensus.Command) (consensus.Result, error)) *Cluster {
@@ -72,6 +84,7 @@ func (c *Cluster) loop() {
 		case <-tick.C:
 			status, err := c.Group.Status()
 			if err != nil {
+				c.markUnavailable()
 				continue
 			}
 			if status.ID == status.Lead {
@@ -86,6 +99,7 @@ func (c *Cluster) loop() {
 				}
 			}
 			if _, err := c.materialize(); err != nil {
+				c.markUnavailable()
 				if c.lastError != err.Error() {
 					log.Printf("[control_plane] materialization unavailable: %v", err)
 					c.lastError = err.Error()
@@ -107,6 +121,7 @@ func (c *Cluster) materialize() (uint64, error) {
 	if c.applied != 0 && s.Applied == c.applied {
 		return c.applied, nil
 	}
+	c.markUnavailable()
 	index, resources, err := c.Group.LocalSnapshot()
 	if err != nil {
 		return 0, err
@@ -115,6 +130,15 @@ func (c *Cluster) materialize() (uint64, error) {
 	if runtime.Version == 0 {
 		return 0, fmt.Errorf("cluster runtime bootstrap not committed")
 	}
+	meta, _, err := decodeRuntimeConfig(runtime.Value)
+	if err != nil {
+		return 0, err
+	}
+	parsed, _, err := parseRuntimeConfigYAML(meta.ConfigYAML)
+	if err != nil {
+		return 0, err
+	}
+	mode := parsed.SecurityRuntime.ClusterSecurity.EffectiveMode()
 	if c.versions["runtime"] != runtime.Version {
 		if err := c.Runtime.InstallCommitted(c.ctx, storage.VersionedValue{Version: runtime.Version, Value: runtime.Value}); err != nil {
 			return 0, err
@@ -191,7 +215,45 @@ func (c *Cluster) materialize() (uint64, error) {
 		c.versions["auth:"+key] = r.Version
 	}
 	c.applied = index
+	previous := c.publication.Load()
+	c.publication.Store(&policyPublication{mode: mode, index: index})
+	if previous == nil || previous.mode != mode {
+		log.Printf("[control_plane] cluster security published: mode=%s applied_index=%d runtime_version=%d", mode, index, runtime.Version)
+	}
 	return index, nil
+}
+
+func (c *Cluster) markUnavailable() {
+	if previous := c.publication.Load(); previous != nil {
+		c.publication.Store(&policyPublication{mode: previous.mode, index: previous.index, unavailable: true})
+	}
+}
+
+// Admit is ONLY for business authorization/connection admission. Management,
+// policy writes and readiness must keep using Sync even in relaxed mode.
+// Relaxed mode never authorizes an uninitialized/failed cache, stopped group,
+// or locally removed member. It explicitly permits stale policy on a partition.
+func (c *Cluster) Admit(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	p := c.publication.Load()
+	if p == nil || p.mode == config.ClusterSecurityStrict {
+		return c.Sync(ctx)
+	}
+	if p.mode != config.ClusterSecurityRelaxed || p.unavailable || p.index == 0 {
+		return fmt.Errorf("cluster local policy publication unavailable")
+	}
+	if _, err := c.Group.Status(); err != nil {
+		return err
+	}
+	if !c.Group.IsMember() {
+		return fmt.Errorf("node is not a committed cluster member")
+	}
+	return nil
 }
 
 func (c *Cluster) Sync(ctx context.Context) error {
@@ -229,7 +291,7 @@ func (c *Cluster) Sync(ctx context.Context) error {
 func (c *Cluster) Gate(device string) error {
 	ctx, cancel := context.WithTimeout(c.ctx, 2500*time.Millisecond)
 	defer cancel()
-	if err := c.Sync(ctx); err != nil {
+	if err := c.Admit(ctx); err != nil {
 		return err
 	}
 	if device != "" && !c.Fingerprint.HasUUID(device) {

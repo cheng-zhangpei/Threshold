@@ -103,3 +103,15 @@ go vet -buildvcs=false ./...
 　　没有重新运行 Linux LD_PRELOAD 的 `e2e_mode3_stream_v1.sh`；本轮 Windows 环境的 WSL 查询失败。Mode3 证据来自真实 TLS v3 wire probe、Listener/StreamSession Go 测试和全仓库客户端 Go 回归，不等同于重新验证全部 Linux Hook 语义。客户端 C Hook 本轮没有修改。
 
 　　插件不可用时的全组坏配置自救、存量 Stream 连接立即撤权、画像历史是否共识、授权线性化点、Token/证书轮换与时钟偏差仍需后续安全设计。测试证据支持“开始云原生接入开发”的结论，不支持“所有生产安全与灾备要求都已完成”的结论。
+
+## 7. 严格/宽松业务准入模式补测
+
+　　增加 `security_runtime.cluster_security.mode`，默认 strict，显式 relaxed 仅放宽业务准入的新鲜度；管理、写入、成员操作及 ready 仍保持 quorum/完整发布屏障。具体语义、配置提交方法与 review 路径见《集群安全模式-严格与宽松》。现有第 2 至第 5 节的少数派拒绝业务结论适用于默认 strict，不作为 relaxed 的承诺。
+
+　　配置和控制面单测各五轮 race 通过：`pkg/config` 2.590 秒，`server/controlplane` 3.742 秒。涵盖默认值与拼写错误拒绝、动态无效值不递增版本、持久化恢复、App 更新保留模式、未初始化/物化失败/零索引/取消/停止拒绝，以及 relaxed 的 Admit 成功不能让管理 Sync 跳过 quorum。
+
+　　真实三节点 `TestThreeServerProcessesStrictRelaxedSecurity` 通过实际 adminctl reload 变更共同 Runtime 文档，执行 strict→relaxed→strict、全组重启、少数派继续旧注册设备准入、多数侧撤权、少数侧管理拒绝，以及网络恢复后 Mode2 和 TLS v3 撤权生效。再次进入 strict 后隔离 Leader，两种数据面均拒绝，真实后端计数不增加。失联旧 relaxed 副本在多数提交 strict 后仍可使用旧策略，这个边界被明确验证，未宣称所有副本即时收紧。
+
+　　最初新模式端到端五轮 race 已通过（119.352 秒），但同时运行的全仓库 race 发现测试对健康 relaxed Follower 的断言过强：撤权写入在 Leader 返回后，立即要求另一副本业务拒绝。宽松模式不提供这个即时保证。修正为先通过该副本 ListDevices 的严格管理 Sync 确认撤权已经在本地发布，再断言业务拒绝；隔离副本旧策略放行的断言仍保留。这次修正改变的是测试的语义期待，不是通过弱化严格模式或取消少数派验证来让测试通过。最终复跑结果在本节继续记录。
+
+　　修正后的模式真实三进程 race 连续五轮通过，耗时 110.479 秒；最终 `go test -buildvcs=false -race -p 2 ./... -timeout 360s` 全仓库通过，Server 包耗时 101.044 秒，包含默认三节点、五节点动态扩缩容及新模式切换用例。后续 `go vet -buildvcs=false ./...` 通过。统一脚本已纳入模式用例并把真实进程重复测试预算增加至 900 秒；本次未再次执行完整五轮统一脚本，实际执行的是新模式五轮、配置/控制面单测五轮以及全仓库 race/vet，避免混淆不同复跑范围。

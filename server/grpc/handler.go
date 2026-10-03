@@ -130,7 +130,7 @@ func (h *Handler) SetPortraitAnalyzer(analyzer *decision.AsyncAnalyzer) {
 // ============================================================
 func (h *Handler) EstablishConnection(ctx context.Context, req *pb.ConnectionInit) (*pb.ConnectionAck, error) {
 	if h.cluster != nil {
-		if err := h.cluster.Sync(ctx); err != nil {
+		if err := h.cluster.Admit(ctx); err != nil {
 			return &pb.ConnectionAck{Accepted: false, Reason: err.Error()}, nil
 		}
 	}

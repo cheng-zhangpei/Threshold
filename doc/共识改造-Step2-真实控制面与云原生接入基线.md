@@ -141,6 +141,8 @@ adminctl cluster remove -server <leader-grpc> -id 4 -request-id remove-node-4
 
 ### 11.2 复跑入口
 
+　　新增严格/宽松业务准入模式的完整语义、配置和 review 路径见《集群安全模式-严格与宽松》。默认 strict 保持既有 quorum/publication 准入；relaxed 只放宽业务策略新鲜度，管理与 ready 不放宽。模式属于 `security_runtime.cluster_security.mode`，通过普通 Runtime 配置 CAS 共识变更，不走 ConfChange。宽松转严格不能承诺失联副本当场生效；必须追赶或隔离旧副本。真实三节点模式切换、分区撤权及两种数据面测试已纳入统一脚本。
+
 　　云原生前收尾用例为 `TestFiveServerProcessesExpansionFailoverConfig`：公开控制面动态 3→4→5→4→3、Learner 期间 Leader 崩溃、App 后端在线切换、新 voter 重启、五节点 majority 边界与全组重启恢复；每个扩容节点都有真实后台请求验证。`scripts/test_consensus.ps1` 已同时纳入原三节点与新五节点用例。扩容中暴露的旧 snapshot ConfState 不含新 Learner 问题已修正：每次应用成员变更后刷新 checkpoint，使需要快照的新节点能够追赶。该行为的 review 入口为 `server/consensus/group.go:readyLocked/snapshotLocked` 及 `TestNewLearnerAfterCheckpointGetsCurrentMembershipSnapshot`。
 
 　　2026-10-03 收尾执行通过：内核和 Node 五轮 race、三节点及五节点真实进程各五轮 race（Server 包合计 382.729 秒）、全仓库常规回归、全仓库 race 与 go vet。此前扩容失败及修复、精确验证范围和未验证边界均记录在故障报告第 5、6 节，不将本机证据扩大为 Kubernetes 或跨机生产认证。

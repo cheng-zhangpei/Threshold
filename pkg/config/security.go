@@ -8,18 +8,47 @@ import (
 	"Threshold/server/security/runtimeplugin"
 	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
+	"fmt"
 )
 
 // SecurityRuntimeConfig security runtime 完整配置
 type SecurityRuntimeConfig struct {
-	Enabled        bool                       `yaml:"enabled"`
-	Upstream       upstream.UpstreamConfig    `yaml:"upstream"`
-	PoolManager    upstream.PoolManagerConfig `yaml:"pool_manager"`
-	Identity       IdentityConfig             `yaml:"identity"`
-	CrossApp       CrossAppConfig             `yaml:"cross_app"`
-	FieldFilter    []FieldFilterConfig        `yaml:"field_filter"`
-	Sidecars       sidecar.Config             `yaml:"sidecar_pipeline"`
-	RuntimePlugins runtimeplugin.Config       `yaml:"runtime_plugins"`
+	Enabled         bool                       `yaml:"enabled"`
+	ClusterSecurity ClusterSecurityConfig      `yaml:"cluster_security"`
+	Upstream        upstream.UpstreamConfig    `yaml:"upstream"`
+	PoolManager     upstream.PoolManagerConfig `yaml:"pool_manager"`
+	Identity        IdentityConfig             `yaml:"identity"`
+	CrossApp        CrossAppConfig             `yaml:"cross_app"`
+	FieldFilter     []FieldFilterConfig        `yaml:"field_filter"`
+	Sidecars        sidecar.Config             `yaml:"sidecar_pipeline"`
+	RuntimePlugins  runtimeplugin.Config       `yaml:"runtime_plugins"`
+}
+
+const (
+	ClusterSecurityStrict  = "strict"
+	ClusterSecurityRelaxed = "relaxed"
+)
+
+// ClusterSecurityConfig is part of the shared Runtime posture, not membership
+// or per-Pod transport configuration. Empty mode preserves strict defaults.
+type ClusterSecurityConfig struct {
+	Mode string `yaml:"mode"`
+}
+
+func (c ClusterSecurityConfig) EffectiveMode() string {
+	if c.Mode == "" {
+		return ClusterSecurityStrict
+	}
+	return c.Mode
+}
+
+func (c ClusterSecurityConfig) Validate() error {
+	switch c.EffectiveMode() {
+	case ClusterSecurityStrict, ClusterSecurityRelaxed:
+		return nil
+	default:
+		return fmt.Errorf("cluster_security.mode must be strict or relaxed, got %q", c.Mode)
+	}
 }
 
 type IdentityConfig struct {

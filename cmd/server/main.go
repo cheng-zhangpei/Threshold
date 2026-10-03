@@ -281,7 +281,7 @@ func main() {
 		defer cluster.Close()
 		// Attach only after transport is live. Before quorum/bootstrap, serving
 		// requests fail closed through the gate; peer synchronization still runs.
-		thresholdNode.SetPolicyGate(func(ctx context.Context) error { return cluster.Sync(ctx) })
+		thresholdNode.SetPolicyGate(func(ctx context.Context) error { return cluster.Admit(ctx) })
 		log.Printf("[control_plane] cluster attached: id=%d group=%s peer=%s", cfg.Distributed.Raft.ID, cfg.Distributed.Raft.GroupID, cfg.Distributed.Raft.Listen)
 	}
 

@@ -9,7 +9,7 @@ try {
     $env:GOCACHE = Join-Path $ConsensusRoot '.cache/go-build'
     & go test -buildvcs=false -race "-count=$Repeat" -timeout 120s -coverprofile '.cache/consensus-coverage.out' ./server/consensus ./server/node
     if ($LASTEXITCODE -ne 0) { throw 'Consensus fault/race tests failed.' }
-    & go test -buildvcs=false -race "-count=$Repeat" -timeout 600s ./cmd/server -run '^Test(ThreeServerProcessesRealPolicyConsensus|FiveServerProcessesExpansionFailoverConfig)$'
+    & go test -buildvcs=false -race "-count=$Repeat" -timeout 900s ./cmd/server -run '^Test(ThreeServerProcessesRealPolicyConsensus|FiveServerProcessesExpansionFailoverConfig|ThreeServerProcessesStrictRelaxedSecurity)$'
     if ($LASTEXITCODE -ne 0) { throw 'Real-process control/data-plane consensus tests failed.' }
     if ($Full) {
         & go test -buildvcs=false ./...

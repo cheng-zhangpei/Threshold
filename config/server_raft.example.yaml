@@ -16,6 +16,10 @@ fingerprint:
 wal_dir: "./data/wal"
 security_runtime:
   enabled: true
+  cluster_security:
+    # Shared Runtime posture; dynamic change via adminctl reload, not ConfChange.
+    # relaxed permits stale business authorization; management/readiness stay strict.
+    mode: strict
   upstream:
     apps:
       - id: demo
