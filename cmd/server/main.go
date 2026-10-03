@@ -12,6 +12,7 @@ import (
 	"Threshold/server/router/router_v2"
 	"Threshold/server/security"
 	tcplistener "Threshold/server/tcp_listener"
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -47,6 +48,9 @@ func main() {
 		os.Exit(1)
 	}
 	PrintServerConfig(cfg)
+	if err := os.MkdirAll("./log", 0755); err != nil {
+		log.Fatal(err)
+	}
 	file, err := os.OpenFile("./log/server.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		log.Fatal(err)
@@ -236,8 +240,12 @@ func main() {
 		// 和错误上下文，不参与任何集群成员关系。
 		nodeID = "local-node"
 	}
+	clusterGroup, clusterHost, err := startConsensus(cfg)
+	if err != nil {
+		log.Fatalf("[raft] start: %v", err)
+	}
 	thresholdNode, err := servernode.New(
-		servernode.Config{NodeID: nodeID},
+		servernode.Config{NodeID: nodeID, ControlPlane: clusterGroup},
 		resolver,
 		[]region.Store{localRegion},
 		secRuntime,
@@ -247,6 +255,9 @@ func main() {
 	}
 	// Node 是共享 SR 的唯一生命周期所有者，必须晚于 Listener/gRPC 停止释放。
 	defer thresholdNode.Close()
+	if clusterHost != nil {
+		defer clusterHost.Close()
+	}
 	log.Printf("[node] initialized: node_id=%s region=%d slots=[%d,%d) epoch=%d distributed=%v",
 		thresholdNode.ID(), resolver.Descriptor().RegionID, resolver.Descriptor().StartSlot,
 		resolver.Descriptor().EndSlot, resolver.Descriptor().Epoch, cfg.Distributed.Enabled)
@@ -261,6 +272,18 @@ func main() {
 		os.Exit(1)
 	}
 	grpcServer.SetPortraitAnalyzer(portraitAnalyzer)
+	grpcServer.SetControlNode(thresholdNode)
+	if clusterGroup != nil {
+		cluster, err := grpcServer.EnableCluster(clusterGroup, clusterHost)
+		if err != nil {
+			log.Fatalf("[control_plane] cluster setup: %v", err)
+		}
+		defer cluster.Close()
+		// Attach only after transport is live. Before quorum/bootstrap, serving
+		// requests fail closed through the gate; peer synchronization still runs.
+		thresholdNode.SetPolicyGate(func(ctx context.Context) error { return cluster.Sync(ctx) })
+		log.Printf("[control_plane] cluster attached: id=%d group=%s peer=%s", cfg.Distributed.Raft.ID, cfg.Distributed.Raft.GroupID, cfg.Distributed.Raft.Listen)
+	}
 
 	go func() {
 		log.Printf("Threshold gRPC server starting on %s\n", cfg.GRPC.ListenAddr)
@@ -361,8 +384,15 @@ func main() {
 	// --- 等待退出信号 ---
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(quit)
+	var raftFailed <-chan struct{}
+	if clusterHost != nil {
+		raftFailed = clusterHost.Done()
+	}
 	select {
 	case <-quit:
+	case <-raftFailed:
+		log.Printf("[raft_transport] terminal failure; stopping this replica")
 	case listenerErr := <-tcpListenerErr:
 		if listenerErr != nil {
 			log.Printf("[tcplistener] stopped unexpectedly: %v", listenerErr)

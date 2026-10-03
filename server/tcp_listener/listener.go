@@ -702,6 +702,16 @@ func (l *Listener) handle(conn *tls.Conn) {
 	}
 
 	// ── 指纹匹配（不变） ──
+	if l.deps.Node != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		err := l.deps.Node.SyncPolicy(ctx)
+		cancel()
+		if err != nil {
+			log.Printf("[tcplistener] cluster policy unavailable: %v", err)
+			writeRespFrame(conn, StatusBlocked, nil)
+			return
+		}
+	}
 	if l.fp != nil {
 		host, _, _ := net.SplitHostPort(remote)
 		fp := types.DeviceFingerprint{

@@ -111,6 +111,16 @@ type defaultRuntime struct {
 	sidecarPipeline  *sidecar.Pipeline
 	runtimePlugins   *runtimeplugin.Manager
 	sender           *Sender
+	gate             func(string) error
+}
+
+// SetPolicyGate installs the cluster freshness/registration gate without
+// changing the concrete Runtime's optional interfaces. The callback runs
+// outside r.mu because it may materialize a newer Runtime generation.
+func (r *defaultRuntime) SetPolicyGate(gate func(string) error) {
+	r.mu.Lock()
+	r.gate = gate
+	r.mu.Unlock()
 }
 
 type RuntimeConfig struct {
@@ -230,6 +240,17 @@ func authzSecret(cfg *authz.AuthzConfig) string {
 }
 
 func (r *defaultRuntime) Process(req *ForwardRequest) *ForwardResponse {
+	if req == nil {
+		return &ForwardResponse{Err: fmt.Errorf("forward request is nil")}
+	}
+	r.mu.RLock()
+	gate := r.gate
+	r.mu.RUnlock()
+	if gate != nil {
+		if err := gate(req.DeviceUUID); err != nil {
+			return &ForwardResponse{Err: err}
+		}
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed {
@@ -248,6 +269,17 @@ func (r *defaultRuntime) Process(req *ForwardRequest) *ForwardResponse {
 }
 
 func (r *defaultRuntime) PlanStream(req *StreamRequest) (*StreamPlan, error) {
+	if req == nil {
+		return nil, fmt.Errorf("stream request is nil")
+	}
+	r.mu.RLock()
+	gate := r.gate
+	r.mu.RUnlock()
+	if gate != nil {
+		if err := gate(req.DeviceUUID); err != nil {
+			return nil, err
+		}
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed {

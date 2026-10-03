@@ -54,6 +54,8 @@ func main() {
 		cmdApp(originalArgs[2:])
 	case "portrait":
 		cmdPortrait(originalArgs[2:])
+	case "cluster":
+		cmdCluster(originalArgs[2:])
 	case "cross-token":
 		cmdCrossToken(originalArgs[2:])
 	case "set-auth":
@@ -89,6 +91,7 @@ Commands:
   runtime-status  Show sidecar and SAGE domain runtime state
   app          Manage application routing resources
   portrait     List or clear asynchronous isolation postures
+  cluster      Show Raft status or change cluster membership
   cross-token  Issue a token for a configured cross-App rule
   set-auth     Set device authentication mode (mtls or dynamic_key)
   show-auth    Show device authentication mode

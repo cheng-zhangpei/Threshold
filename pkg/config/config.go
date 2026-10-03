@@ -30,12 +30,33 @@ type ServerConfig struct {
 }
 
 // DistributedConfig 描述分布式兼容层的进程级配置。Enabled 当前只控制
-// Node 身份约束，尚不代表 Raft、远程路由或多 Region 已经启用。
+// Node 身份约束；Raft.Enabled 显式启用单组控制面复制，不启用分片。
 type DistributedConfig struct {
 	Enabled  bool           `yaml:"enabled"`
 	NodeID   string         `yaml:"node_id"`
 	DataDir  string         `yaml:"data_dir"`
 	Sharding ShardingConfig `yaml:"sharding"`
+	Raft     RaftConfig     `yaml:"raft"`
+}
+
+// RaftConfig opts into a single replicated control-plane group. Peer endpoints
+// bootstrap known peers; add-learner commits new endpoints with membership.
+// Joining nodes set join=true and never bootstrap a second group.
+type RaftConfig struct {
+	Enabled                bool              `yaml:"enabled"`
+	ID                     uint64            `yaml:"id"`
+	GroupID                string            `yaml:"group_id"`
+	Listen                 string            `yaml:"listen"`
+	HealthListen           string            `yaml:"health_listen"`
+	Peers                  map[uint64]string `yaml:"peers"`
+	Join                   bool              `yaml:"join"`
+	SecretEnv              string            `yaml:"secret_env"`
+	TickMS                 int               `yaml:"tick_ms"`
+	PeerTimeoutMS          int               `yaml:"peer_timeout_ms"`
+	CertFile               string            `yaml:"cert_file"`
+	KeyFile                string            `yaml:"key_file"`
+	CAFile                 string            `yaml:"ca_file"`
+	AllowLoopbackPlaintext bool              `yaml:"allow_loopback_plaintext"`
 }
 
 // ShardingConfig 固化分片协议参数。兼容阶段只接受 legacy 单 Region，
@@ -235,6 +256,20 @@ func ValidatePortraitConfig(cfg PortraitConfig) error {
 // ValidateDistributedConfig 校验当前单 Region 兼容层真正支持的配置范围。
 // 当 static/meta、其他哈希或可变 SlotCount 尚未实现时一律 fail-closed。
 func ValidateDistributedConfig(cfg DistributedConfig) error {
+	if cfg.Raft.Enabled {
+		if cfg.Raft.PeerTimeoutMS != 0 && (cfg.Raft.PeerTimeoutMS < 1000 || cfg.Raft.PeerTimeoutMS > 60000) {
+			return fmt.Errorf("raft peer_timeout_ms must be 1000..60000, or 0 for 5000ms default")
+		}
+		if !cfg.Enabled || cfg.Raft.ID == 0 || cfg.Raft.GroupID == "" || cfg.DataDir == "" || cfg.Raft.Listen == "" || cfg.Raft.SecretEnv == "" || cfg.Raft.TickMS < 10 {
+			return fmt.Errorf("raft requires distributed mode, stable ID/group, data_dir, listen, secret_env and tick_ms>=10")
+		}
+		if cfg.Raft.Peers[cfg.Raft.ID] == "" {
+			return fmt.Errorf("raft peers must contain self advertised address")
+		}
+		if !cfg.Raft.AllowLoopbackPlaintext && (cfg.Raft.CertFile == "" || cfg.Raft.KeyFile == "" || cfg.Raft.CAFile == "") {
+			return fmt.Errorf("raft TLS certificate/key/CA required")
+		}
+	}
 	if cfg.Enabled && cfg.NodeID == "" {
 		return fmt.Errorf("node_id is required when distributed mode is enabled")
 	}

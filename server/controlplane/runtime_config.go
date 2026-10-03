@@ -1,7 +1,6 @@
 // Package controlplane owns versioned, administrator-authored configuration
-// resources. It intentionally knows nothing about Raft membership: today its
-// commit point is a local VersionedStore; later the same state machine can be
-// driven by a Raft log or an etcd Compare transaction.
+// resources. The manager commits through a local VersionedStore in standalone
+// mode or a Node/Raft callback in cluster mode; Cluster owns materialization.
 package controlplane
 
 import (
@@ -59,6 +58,7 @@ type RuntimeConfigManager struct {
 	runtime security.Runtime
 	current storage.VersionedValue
 	meta    persistedRuntimeConfig
+	commit  func(context.Context, uint64, []byte) (storage.VersionedValue, error)
 }
 
 // NewRuntimeConfigManager restores a previously applied configuration. On a
@@ -285,6 +285,26 @@ func (m *RuntimeConfigManager) applyRuntimeConfigLocked(ctx context.Context, exp
 	_, previousRuntimeCfg, err := decodeRuntimeConfig(m.current.Value)
 	if err != nil {
 		return RuntimeConfigSnapshot{}, fmt.Errorf("decode current runtime config: %w", err)
+	}
+	if m.commit != nil {
+		if err := security.ValidateRuntimeConfig(nextRuntimeCfg); err != nil {
+			return RuntimeConfigSnapshot{}, err
+		}
+		// Prepare once, commit first, then publish locally. Followers publish the
+		// identical committed bytes through InstallCommitted, never re-propose.
+		meta := newPersistedRuntimeConfig(canonicalYAML, time.Now())
+		encoded, err := json.Marshal(meta)
+		if err != nil {
+			return RuntimeConfigSnapshot{}, err
+		}
+		committed, err := m.commit(ctx, expectedVersion, encoded)
+		if err != nil {
+			return RuntimeConfigSnapshot{}, err
+		}
+		if err := m.installLocked(ctx, committed); err != nil {
+			return RuntimeConfigSnapshot{}, fmt.Errorf("committed but local runtime apply failed: %w", err)
+		}
+		return m.snapshotLocked(), nil
 	}
 	if err := m.runtime.Reload(nextRuntimeCfg); err != nil {
 		return RuntimeConfigSnapshot{}, err

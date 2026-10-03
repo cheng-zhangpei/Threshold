@@ -1,0 +1,54 @@
+# Single-group cluster bootstrap EXAMPLE, not a complete turnkey K8S manifest.
+# Use one private writable volume per replica. Change node_id/id for each Pod.
+# Provision TLS files and environment secrets before starting the server.
+grpc:
+  listen_addr: "0.0.0.0:50051"
+  dynamic_key:
+    enabled: true
+router:
+  enabled: true
+  r2_config: ""
+dispatch:
+  enabled: false
+fingerprint:
+  db_path: "./data/fingerprint.db"
+  match_mode: "standard"
+wal_dir: "./data/wal"
+security_runtime:
+  enabled: true
+  upstream:
+    apps:
+      - id: demo
+        domains: ["demo.internal"]
+        paths: ["/"]
+        subnet: "10.0.0.0/8"
+        backends: ["10.0.0.10:8080"] # Replace with an actual controlled backend.
+distributed:
+  enabled: true
+  node_id: threshold-0
+  data_dir: "./data/raft"
+  raft:
+    enabled: true
+    id: 1
+    group_id: threshold-production
+    listen: "0.0.0.0:7001"
+    health_listen: "0.0.0.0:7002"
+    peers:
+      1: "threshold-0.threshold-peer:7001"
+      2: "threshold-1.threshold-peer:7001"
+      3: "threshold-2.threshold-peer:7001"
+    join: false
+    secret_env: THRESHOLD_RAFT_SECRET
+    tick_ms: 100
+    peer_timeout_ms: 5000
+    cert_file: "./data/certs/peer.crt"
+    key_file: "./data/certs/peer.key"
+    ca_file: "./data/certs/peer-ca.crt"
+    allow_loopback_plaintext: false
+direct_connect:
+  enabled: true
+  listen_addr: "0.0.0.0:8443"
+  cert_file: "./data/certs/server.crt"
+  key_file: "./data/certs/server.key"
+  dynamic_key:
+    enabled: true

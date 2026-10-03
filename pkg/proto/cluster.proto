@@ -1,0 +1,31 @@
+syntax = "proto3";
+package threshold;
+option go_package = "Threshold/pkg/proto/pb";
+
+// ClusterControl is embedded in the gateway. Status is discovery information,
+// not a serving/freshness proof; membership writes require administrator auth.
+service ClusterControl {
+  rpc GetStatus(ClusterStatusRequest) returns (ClusterStatusResponse);
+  rpc ChangeMember(ClusterMemberRequest) returns (ClusterMemberResponse);
+}
+message ClusterStatusRequest {}
+message ClusterStatusResponse {
+  bool enabled = 1;
+  uint64 id = 2;
+  uint64 leader = 3;
+  uint64 term = 4;
+  uint64 commit = 5;
+  uint64 applied = 6;
+}
+message ClusterMemberRequest {
+  string token = 1;
+  string request_id = 2;
+  uint64 member_id = 3;
+  string action = 4; // add-learner, promote, remove
+  string endpoint = 5; // advertised peer host:port, required for add-learner
+}
+message ClusterMemberResponse {
+  bool success = 1;
+  string reason = 2;
+  uint64 index = 3;
+}

@@ -5,8 +5,10 @@ import (
 	"Threshold/pkg/storage"
 	"Threshold/pkg/waiter"
 	"Threshold/server/admin"
+	"Threshold/server/consensus"
 	"Threshold/server/controlplane"
 	"Threshold/server/dispatch"
+	"Threshold/server/node"
 	"Threshold/server/router/router_v1"
 	"Threshold/server/router/router_v2"
 	"Threshold/server/security"
@@ -16,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -126,6 +129,7 @@ func New(
 	}
 	pb.RegisterSecurityProxyServer(grpcServer, handler)
 	pb.RegisterPortraitControlServer(grpcServer, &portraitControl{handler: handler})
+	pb.RegisterClusterControlServer(grpcServer, &clusterControl{handler: handler})
 
 	listener, err := net.Listen("tcp", cfg.GRPC.ListenAddr)
 	if err != nil {
@@ -143,8 +147,61 @@ func (s *Server) Start() error { return s.grpcServer.Serve(s.listener) }
 func (s *Server) SetPortraitAnalyzer(analyzer *decision.AsyncAnalyzer) {
 	s.handler.SetPortraitAnalyzer(analyzer)
 }
+
+// EnableCluster runs before Serve. It does not import an unrelated local DB
+// into an empty Raft group: migration needs an explicit, reviewed procedure.
+func (s *Server) EnableCluster(group *consensus.Group, host *consensus.Host) (*controlplane.Cluster, error) {
+	h := s.handler
+	if h.runtimeConfig == nil {
+		return nil, fmt.Errorf("cluster requires security_runtime")
+	}
+	adminFact, err := group.LocalResource("admin", "primary")
+	if err != nil {
+		return nil, err
+	}
+	if adminFact.Version == 0 && h.AdminStore.HasAdmin() {
+		return nil, fmt.Errorf("existing local admin requires explicit cluster migration")
+	}
+	_, resources, err := group.LocalSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	if len(resources["fingerprint"]) == 0 && len(h.fpTree.ListDevices(0)) > 0 {
+		return nil, fmt.Errorf("existing local fingerprints require explicit cluster migration")
+	}
+	if h.controlNode == nil {
+		return nil, fmt.Errorf("cluster must attach its Node control plane first")
+	}
+	c := controlplane.StartCluster(group, host, h.runtimeConfig, h.fpTree, h.AdminStore, h.TokenStore, h.controlNode.MutateControl)
+	h.cluster = c
+	gate, ok := h.runtime.(interface{ SetPolicyGate(func(string) error) })
+	if !ok {
+		c.Close()
+		return nil, fmt.Errorf("runtime cannot install cluster gate")
+	}
+	gate.SetPolicyGate(c.Gate)
+	return c, nil
+}
+func (s *Server) SetControlNode(n *node.Node) { s.handler.controlNode = n }
+
 func (s *Server) GracefulStop() {
-	s.grpcServer.GracefulStop()
+	s.gracefulStopWithin(5 * time.Second)
+}
+
+func (s *Server) gracefulStopWithin(timeout time.Duration) {
+	// Long-lived ProxyStream RPCs must not indefinitely hold a Pod in Terminating.
+	done := make(chan struct{})
+	go func() { s.grpcServer.GracefulStop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Printf("[grpc] graceful drain timed out; forcing stream shutdown")
+		// This library version can hold its internal mutex while GracefulStop
+		// waits for handlers. Stop itself can then block acquiring that mutex.
+		// Issue the force-stop asynchronously; neither shutdown goroutine may
+		// turn an uncooperative handler into an unbounded caller wait.
+		go s.grpcServer.Stop()
+	}
 	if s.dynamicKey != nil {
 		s.dynamicKey.Stop()
 	}

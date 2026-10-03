@@ -2,7 +2,10 @@ package grpc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 	"log"
 	"os"
 	"strings"
@@ -22,6 +25,7 @@ import (
 	"Threshold/server/decision"
 	"Threshold/server/dispatch"
 	"Threshold/server/fingerprint"
+	"Threshold/server/node"
 	"Threshold/server/output"
 	"Threshold/server/portrait"
 	router_v1 "Threshold/server/router/router_v1"
@@ -58,6 +62,8 @@ type Handler struct {
 	runtime       security.Runtime
 	executor      *security.OperationExecutor
 	runtimeConfig *controlplane.RuntimeConfigManager
+	cluster       *controlplane.Cluster
+	controlNode   *node.Node
 	dynamicKey    *dynkey.Manager
 	cfgPath       string
 	reloader      *reload.GlobalReloader
@@ -123,6 +129,11 @@ func (h *Handler) SetPortraitAnalyzer(analyzer *decision.AsyncAnalyzer) {
 // EstablishConnection
 // ============================================================
 func (h *Handler) EstablishConnection(ctx context.Context, req *pb.ConnectionInit) (*pb.ConnectionAck, error) {
+	if h.cluster != nil {
+		if err := h.cluster.Sync(ctx); err != nil {
+			return &pb.ConnectionAck{Accepted: false, Reason: err.Error()}, nil
+		}
+	}
 	log.Printf("EstablishConnection called")
 	if req.UserId == "" || req.DeviceUuid == "" {
 		return &pb.ConnectionAck{Accepted: false, Reason: "missing user_id or device_uuid"}, nil
@@ -288,7 +299,9 @@ func (h *Handler) ProxyStream(stream pb.SecurityProxy_ProxyStreamServer) error {
 			}
 			riskLevel = h.r2.Classify(parsed)
 		}
-		if connCtx.Protocol == "http" { h.analyzer.ObserveOperation(connCtx, parsed, riskLevel) }
+		if connCtx.Protocol == "http" {
+			h.analyzer.ObserveOperation(connCtx, parsed, riskLevel)
+		}
 
 		// Runtime-enabled Mode2 shares the same effectful business path as the
 		// Mode3 framed listener. The legacy risk pipeline remains a pre-effect
@@ -576,6 +589,38 @@ func (h *Handler) BroadcastNotify(event *pb.NotifyEvent) {
 // TODO(cheng) 为了安全起见我们暂时只设置一个管理员，并且只能被调用一次，
 // ============================================================
 func (h *Handler) InitAdmin(ctx context.Context, req *pb.InitAdminRequest) (*pb.InitAdminResponse, error) {
+	if h.cluster != nil {
+		if err := h.cluster.Sync(ctx); err != nil {
+			return &pb.InitAdminResponse{Reason: err.Error()}, nil
+		}
+		if h.AdminStore.HasAdmin() {
+			return &pb.InitAdminResponse{Reason: "admin already initialized"}, nil
+		}
+		if req.Username == "" || req.Password == "" {
+			return &pb.InitAdminResponse{Reason: "username/password required"}, nil
+		}
+		status, err := h.cluster.Group.Status()
+		if err != nil || status.ID != status.Lead {
+			return &pb.InitAdminResponse{Reason: "initialize administrator on current leader"}, nil
+		}
+		stored, err := os.ReadFile("./data/admin_passcode.txt")
+		if err != nil || string(stored) != req.Passcode {
+			return &pb.InitAdminResponse{Reason: "invalid passcode"}, nil
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(admin.Credential{Username: req.Username, Hash: hash, CreatedAt: time.Now().UTC().Format(time.RFC3339)})
+		if err != nil {
+			return nil, err
+		}
+		if err := h.cluster.Mutate(ctx, "admin", "primary", 0, raw, false); err != nil {
+			return &pb.InitAdminResponse{Reason: err.Error()}, nil
+		}
+		os.Remove("./data/admin_passcode.txt")
+		return &pb.InitAdminResponse{Success: true}, nil
+	}
 	if h.AdminStore == nil {
 		return &pb.InitAdminResponse{Success: false, Reason: "admin store not initialized"}, nil
 	}
@@ -607,6 +652,11 @@ func (h *Handler) InitAdmin(ctx context.Context, req *pb.InitAdminRequest) (*pb.
 // ============================================================
 
 func (h *Handler) LoginAdmin(ctx context.Context, req *pb.LoginAdminRequest) (*pb.LoginAdminResponse, error) {
+	if h.cluster != nil {
+		if err := h.cluster.Sync(ctx); err != nil {
+			return &pb.LoginAdminResponse{Reason: err.Error()}, nil
+		}
+	}
 	if h.AdminStore == nil || h.TokenStore == nil {
 		return &pb.LoginAdminResponse{Success: false, Reason: "admin/token store not initialized"}, nil
 	}
@@ -624,7 +674,22 @@ func (h *Handler) LoginAdmin(ctx context.Context, req *pb.LoginAdminRequest) (*p
 		requestedTTL = 24 * time.Hour
 	}
 
-	tokenStr, expiresAt, err := h.TokenStore.Generate(req.Username, requestedTTL)
+	var tokenStr string
+	var expiresAt int64
+	var err error
+	if h.cluster != nil {
+		now := time.Now()
+		entry := token.Entry{Token: uuid.NewString(), Username: req.Username, CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(requestedTTL).UnixMilli()}
+		raw, marshalErr := json.Marshal(entry)
+		err = marshalErr
+		if err == nil {
+			err = h.cluster.Mutate(ctx, "admin_token", entry.Token, 0, raw, false)
+		}
+		tokenStr = entry.Token
+		expiresAt = entry.ExpiresAt
+	} else {
+		tokenStr, expiresAt, err = h.TokenStore.Generate(req.Username, requestedTTL)
+	}
 	if err != nil {
 		return &pb.LoginAdminResponse{Success: false, Reason: fmt.Sprintf("token generation failed: %v", err)}, nil
 	}
@@ -638,11 +703,27 @@ func (h *Handler) LoginAdmin(ctx context.Context, req *pb.LoginAdminRequest) (*p
 }
 
 func (h *Handler) validateAdminToken(tokenStr string) error {
+	if h.cluster != nil {
+		if err := h.cluster.Gate(""); err != nil {
+			return err
+		}
+	}
 	if h.TokenStore == nil {
 		return fmt.Errorf("token store not initialized")
 	}
 	if tokenStr == "" {
 		return fmt.Errorf("token is required")
+	}
+	if h.cluster != nil {
+		// A leftover replica-local token must never become an administrator
+		// credential merely because its local AEAD key can decrypt it.
+		fact, err := h.cluster.Group.LocalResource("admin_token", tokenStr)
+		if err != nil {
+			return err
+		}
+		if fact.Version == 0 || fact.Deleted {
+			return fmt.Errorf("admin token is not committed in this cluster")
+		}
 	}
 	_, err := h.TokenStore.Validate(tokenStr)
 	if err != nil {
@@ -664,6 +745,23 @@ func (h *Handler) RegisterDevice(ctx context.Context, req *pb.RegisterDeviceRequ
 	osType := req.OsType
 	ip := req.Ip
 	fp := types.DeviceFingerprint{UUID: &req.DeviceUuid, OS: &osType, IP: &ip}
+	if h.cluster != nil {
+		if req.DeviceUuid == "" {
+			return &pb.RegisterDeviceResponse{Reason: "UUID required"}, nil
+		}
+		version, err := h.cluster.Version("fingerprint", req.DeviceUuid)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(fp)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.cluster.Mutate(ctx, "fingerprint", req.DeviceUuid, version, raw, false); err != nil {
+			return &pb.RegisterDeviceResponse{Reason: err.Error()}, nil
+		}
+		return &pb.RegisterDeviceResponse{Success: true}, nil
+	}
 	if err := h.fpTree.Register("admin", fp); err != nil {
 		return &pb.RegisterDeviceResponse{Success: false, Reason: err.Error()}, nil
 	}
@@ -680,6 +778,19 @@ func (h *Handler) UnregisterDevice(ctx context.Context, req *pb.UnregisterDevice
 	osType := req.OsType
 	ip := req.Ip
 	fp := types.DeviceFingerprint{UUID: &req.DeviceUuid, OS: &osType, IP: &ip}
+	if h.cluster != nil {
+		if req.DeviceUuid == "" {
+			return &pb.UnregisterDeviceResponse{Reason: "UUID required"}, nil
+		}
+		version, err := h.cluster.Version("fingerprint", req.DeviceUuid)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.cluster.Mutate(ctx, "fingerprint", req.DeviceUuid, version, nil, true); err != nil {
+			return &pb.UnregisterDeviceResponse{Reason: err.Error()}, nil
+		}
+		return &pb.UnregisterDeviceResponse{Success: true}, nil
+	}
 	if err := h.fpTree.Unregister("admin", fp); err != nil {
 		return &pb.UnregisterDeviceResponse{Success: false, Reason: err.Error()}, nil
 	}
@@ -939,6 +1050,9 @@ func logReloadConfig(cfgPath string, sr *config.SecurityRuntimeConfig) {
 // ReloadServerConfig 全局配置热加载
 // 支持选择性重载指定模块，或全量重载所有模块
 func (h *Handler) ReloadServerConfig(ctx context.Context, req *pb.ReloadServerConfigRequest) (*pb.ReloadServerConfigResponse, error) {
+	if h.cluster != nil {
+		return &pb.ReloadServerConfigResponse{Reason: "local file/module reload is disabled in cluster mode; use versioned runtime control API"}, nil
+	}
 	if err := h.validateAdminToken(req.Token); err != nil {
 		return &pb.ReloadServerConfigResponse{Success: false, Reason: err.Error()}, nil
 	}

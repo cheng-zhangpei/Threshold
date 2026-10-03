@@ -19,7 +19,7 @@ func UnaryServerInterceptor(limiter *TokenBucket) grpc.UnaryServerInterceptor {
 		req interface{},
 		info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler,
-		) (resp interface{}, err error) {
+	) (resp interface{}, err error) {
 		start := time.Now()
 		defer func() {
 			if r := recover(); r != nil {
@@ -45,7 +45,7 @@ func StreamServerInterceptor(limiter *TokenBucket) grpc.StreamServerInterceptor 
 		ss grpc.ServerStream,
 		info *grpc.StreamServerInfo,
 		handler grpc.StreamHandler,
-		) (ret error) {
+	) (ret error) {
 		start := time.Now()
 		defer func() {
 			if r := recover(); r != nil {

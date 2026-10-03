@@ -88,3 +88,20 @@ func decodeVersionedValue(raw []byte, dst *VersionedValue) error {
 	dst.Value = append([]byte(nil), stored.Value...)
 	return nil
 }
+
+// InstallVersioned materializes an authoritative committed Raft value. Unlike
+// CAS this accepts version jumps from snapshots. Only the cluster applier may
+// call it; ordinary management writes must still go through consensus.
+func (s *LocalVersionedStore) InstallVersioned(ctx context.Context, bucket string, key []byte, v VersionedValue) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if v.Version == 0 {
+		return fmt.Errorf("cannot install version zero")
+	}
+	raw, err := json.Marshal(persistedVersionedValue{Version: v.Version, Value: v.Value})
+	if err != nil {
+		return err
+	}
+	return s.store.Update(func(tx Tx) error { return tx.Put(bucket, key, raw) })
+}

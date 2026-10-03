@@ -3,6 +3,7 @@ package node
 import (
 	"Threshold/pkg/sharding"
 	"Threshold/pkg/types"
+	"Threshold/server/consensus"
 	"Threshold/server/fingerprint"
 	"Threshold/server/region"
 	"Threshold/server/security"
@@ -19,6 +20,10 @@ var ErrFingerprintRejected = errors.New("fingerprint rejected")
 // Config 包含 Node 进程级身份。NodeID 在分布式模式下必须稳定持久化。
 type Config struct {
 	NodeID string
+	// ControlPlane is optional. A successfully constructed Node owns its
+	// lifecycle. Main does not attach it until transport and materialization
+	// have been wired; supplying it is not itself a distributed serving gate.
+	ControlPlane *consensus.Group
 }
 
 // StreamRequest 汇总建立 StreamSession 前所需的客户端身份、目标和指纹。
@@ -42,12 +47,14 @@ type StreamPlan struct {
 // Node 持有进程级接入依赖和本机 Region 目录。Region 只拥有设备一致性状态；
 // Security Runtime 及其连接池属于 Node，由所有 Region 共享而不复制。
 type Node struct {
-	id        string
-	resolver  sharding.Resolver
-	regions   map[sharding.RegionID]region.Store
-	runtime   security.Runtime
-	closeOnce sync.Once
-	closeErr  error
+	id           string
+	resolver     sharding.Resolver
+	regions      map[sharding.RegionID]region.Store
+	runtime      security.Runtime
+	controlPlane *consensus.Group
+	closeOnce    sync.Once
+	closeErr     error
+	policyGate   func(context.Context) error
 }
 
 // New 创建 Node 并一次性构建不可变的本地 Region 目录。当前阶段不允许运行
@@ -78,7 +85,7 @@ func New(cfg Config, resolver sharding.Resolver, regions []region.Store, runtime
 	if len(regionMap) == 0 {
 		return nil, fmt.Errorf("node has no regions")
 	}
-	return &Node{id: cfg.NodeID, resolver: resolver, regions: regionMap, runtime: runtime}, nil
+	return &Node{id: cfg.NodeID, resolver: resolver, regions: regionMap, runtime: runtime, controlPlane: cfg.ControlPlane}, nil
 }
 
 // ID 返回 Node 的稳定身份。
@@ -96,6 +103,11 @@ func (n *Node) AuthorizeStream(ctx context.Context, req StreamRequest) (*StreamP
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if n.policyGate != nil {
+		if err := n.policyGate(ctx); err != nil {
+			return nil, fmt.Errorf("node policy freshness: %w", err)
+		}
 	}
 	if req.DeviceUUID == "" {
 		return nil, fmt.Errorf("device UUID is empty")
@@ -148,12 +160,27 @@ func (n *Node) AuthorizeStream(ctx context.Context, req StreamRequest) (*StreamP
 	return &StreamPlan{Route: route, Target: target, AppID: appID, Match: match}, nil
 }
 
-// Close 只关闭一次 Node 共享 Runtime，防止多个 Region 重复释放同一个池。
+// SetPolicyGate is startup-only and must run before accepting connections.
+func (n *Node) SetPolicyGate(gate func(context.Context) error) { n.policyGate = gate }
+
+func (n *Node) SyncPolicy(ctx context.Context) error {
+	if n.policyGate != nil {
+		return n.policyGate(ctx)
+	}
+	return nil
+}
+
+// Close 只关闭一次 Node 控制面 Group 和共享 Runtime，防止多个 Region 重复释放同一个池。
 // 首次关闭产生的错误会稳定返回给所有后续调用者。
 func (n *Node) Close() error {
 	n.closeOnce.Do(func() {
+		if n.controlPlane != nil {
+			n.closeErr = n.controlPlane.Close()
+		}
 		if closer, ok := n.runtime.(interface{ Close() error }); ok {
-			n.closeErr = closer.Close()
+			if err := closer.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, err)
+			}
 		}
 	})
 	return n.closeErr

@@ -124,3 +124,56 @@ func TestDistributedConfigRejectsUnimplementedOrUnstableContract(t *testing.T) {
 		}
 	}
 }
+
+func TestRaftConfigurationRequiresExplicitStableIdentityAndTLS(t *testing.T) {
+	base := DefaultServerConfig().Distributed
+	base.Enabled = true
+	base.NodeID = "threshold-0"
+	base.DataDir = "./data/raft"
+	base.Raft = RaftConfig{Enabled: true, ID: 1, GroupID: "production", Listen: "0.0.0.0:7001", HealthListen: "0.0.0.0:7002", Peers: map[uint64]string{1: "threshold-0.threshold-peer:7001", 2: "threshold-1.threshold-peer:7001", 3: "threshold-2.threshold-peer:7001"}, SecretEnv: "THRESHOLD_RAFT_SECRET", TickMS: 100, CertFile: "peer.crt", KeyFile: "peer.key", CAFile: "ca.crt"}
+	if err := ValidateDistributedConfig(base); err != nil {
+		t.Fatal("bind and advertised addresses should differ on Kubernetes:", err)
+	}
+	for _, kind := range []string{"disabled-parent", "missing-id", "missing-node", "missing-group", "missing-data", "missing-secret", "missing-self", "tick", "tls"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg := base
+			switch kind {
+			case "disabled-parent":
+				cfg.Enabled = false
+			case "missing-id":
+				cfg.Raft.ID = 0
+			case "missing-node":
+				cfg.NodeID = ""
+			case "missing-group":
+				cfg.Raft.GroupID = ""
+			case "missing-data":
+				cfg.DataDir = ""
+			case "missing-secret":
+				cfg.Raft.SecretEnv = ""
+			case "missing-self":
+				cfg.Raft.Peers = map[uint64]string{2: "threshold-1:7001"}
+			case "tick":
+				cfg.Raft.TickMS = 1
+			case "tls":
+				cfg.Raft.CAFile = ""
+			}
+			if err := ValidateDistributedConfig(cfg); err == nil {
+				t.Fatal("unsafe raft config accepted")
+			}
+		})
+	}
+}
+
+func TestRaftExampleParses(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "server_raft.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseServerConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Distributed.Raft.Enabled || cfg.Distributed.Raft.HealthListen != "0.0.0.0:7002" || cfg.Distributed.Raft.PeerTimeoutMS != 5000 || !cfg.GRPC.DynamicKey.Enabled || !cfg.DirectConnect.DynamicKey.Enabled {
+		t.Fatal("raft example does not apply expected fields")
+	}
+}
