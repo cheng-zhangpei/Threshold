@@ -1,0 +1,58 @@
+# 仅验证 Operator 的集群身份和控制循环；不创建 Threshold Server。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: threshold-operator
+  namespace: threshold-system
+  labels:
+    app.kubernetes.io/name: threshold-operator
+spec:
+  # 没有 leader election，保持单实例；Recreate 避免升级期间新旧实例重叠。
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: threshold-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: threshold-operator
+    spec:
+      serviceAccountName: threshold-operator
+      # Operator 需要 API 身份；不要照抄 Server 禁止挂载 Token 的策略。
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: chengzhangpei/threshold-operator@sha256:718475276af498fd5477ec907994d758102be741abc8357895ec739861559fbb
+          imagePullPolicy: IfNotPresent
+          # Kubelet 展开环境变量，无 shell。故意不加 -apply，避免初次安装就写业务资源。
+          args: ['-in-cluster', '-namespace', '$(POD_NAMESPACE)']
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # 单集群 demo 的初始预算，不是压测后的生产 sizing；OOM 时先排查再调节。
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # 当前程序没有健康 HTTP 接口，不能凭空配置 HTTP/TCP 探针。
+          # 无 readinessProbe 时 Pod Ready 仅表示容器已启动；还必须检查 cache synced 日志。

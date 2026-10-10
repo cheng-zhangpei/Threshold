@@ -313,6 +313,49 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 	runCLI("register", "-server", nodes[leader].grpc, "-uuid", "cluster-device", "-os", "linux", "-ip", "127.0.0.1")
 	rawToken, _ := os.ReadFile(filepath.Join(cliDir, "data", "admin.token"))
 	adminToken := strings.TrimSpace(string(rawToken))
+	// 新成员查询用于 Operator 的阶段判断；必须经管理员认证，不能把
+	// GetStatus 的匿名发现接口当成可直接用来编排的权威拓扑。
+	assertMembership := func(expected int, learner uint64) {
+		t.Helper()
+		current := uint64(0)
+		eventually(t, "membership query leader discovery", func() bool {
+			for id, n := range nodes {
+				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+				status, err := n.status.GetStatus(ctx, &pb.ClusterStatusRequest{})
+				cancel()
+				if err == nil && status.Leader == id {
+					current = id
+					return true
+				}
+			}
+			return false
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		view, err := nodes[current].status.GetMembership(ctx, &pb.ClusterMembershipRequest{Token: adminToken})
+		if err != nil || len(view.GetMembers()) != expected || view.GetLeader() != current {
+			t.Fatalf("membership query mismatch: %+v %v", view, err)
+		}
+		if learner != 0 {
+			found := false
+			for _, m := range view.Members {
+				if m.Id == learner && m.Learner {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("learner absent from authoritative view")
+			}
+		}
+	}
+	assertMembership(3, 0)
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if _, err := nodes[leader].status.GetMembership(ctx, &pb.ClusterMembershipRequest{}); err == nil {
+			t.Fatal("anonymous membership query accepted")
+		}
+	}
 	manager := dynkey.NewManagerWithSecret(clusterTestSecret, 60, 1)
 	defer manager.Stop()
 	request := func(id uint64) (string, bool) {
@@ -703,6 +746,7 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 			startChild(t, n)
 			current := findLeader()
 			runCLI("cluster", "add-learner", "-server", nodes[current].grpc, "-id", fmt.Sprint(member), "-endpoint", n.peer, "-request-id", fmt.Sprintf("expand-add-%d", member))
+			assertMembership(int(member), member)
 			eventually(t, "new learner never ready", func() bool { return health(member, "ready") == 200 })
 			assertConfig(member, bAddr)
 			// Crash the leader while the new member is STILL a learner. Existing
@@ -719,6 +763,7 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 			}
 			current = findLeader()
 			runCLI("cluster", "promote", "-server", nodes[current].grpc, "-id", fmt.Sprint(member), "-request-id", fmt.Sprintf("expand-promote-%d", member))
+			assertMembership(int(member), 0)
 			stopChild(n)
 			startChild(t, n)
 			eventually(t, "promoted voter restart not ready", func() bool { return health(member, "ready") == 200 })

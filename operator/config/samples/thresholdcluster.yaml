@@ -1,0 +1,16 @@
+# 启动声明示例，尚不是完整的一键部署；需要单实例 Operator 的 -apply 模式。
+# 公共模板见 bootstrap-configmap.yaml；证书和密钥 Secret 必须另行准备。
+apiVersion: threshold.io/v1alpha1
+kind: ThresholdCluster
+metadata:
+  name: threshold
+  namespace: threshold-system
+spec:
+  image: chengzhangpei/threshold-server@sha256:82b689058b859f265a02a41cfc7879a8f1eec71119b2610a2d24b6cfdb2bacd6
+  replicas: 3
+  configMapName: threshold-bootstrap
+  tlsSecretName: threshold-tls
+  credentialsSecretName: threshold-credentials
+  storage:
+    size: 2Gi
+    storageClassName: standard

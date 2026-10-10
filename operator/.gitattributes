@@ -1,0 +1,3 @@
+# Windows checkout 后，Linux 交付脚本仍必须保留 LF。
+*.sh text eol=lf
+*.py text eol=lf

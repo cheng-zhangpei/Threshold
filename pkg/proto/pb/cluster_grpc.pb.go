@@ -19,8 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ClusterControl_GetStatus_FullMethodName    = "/threshold.ClusterControl/GetStatus"
-	ClusterControl_ChangeMember_FullMethodName = "/threshold.ClusterControl/ChangeMember"
+	ClusterControl_GetStatus_FullMethodName     = "/threshold.ClusterControl/GetStatus"
+	ClusterControl_ChangeMember_FullMethodName  = "/threshold.ClusterControl/ChangeMember"
+	ClusterControl_GetMembership_FullMethodName = "/threshold.ClusterControl/GetMembership"
 )
 
 // ClusterControlClient is the client API for ClusterControl service.
@@ -32,6 +33,8 @@ const (
 type ClusterControlClient interface {
 	GetStatus(ctx context.Context, in *ClusterStatusRequest, opts ...grpc.CallOption) (*ClusterStatusResponse, error)
 	ChangeMember(ctx context.Context, in *ClusterMemberRequest, opts ...grpc.CallOption) (*ClusterMemberResponse, error)
+	// 管理员查询当前 Leader 的成员视图，供 Operator 分阶段编排使用。
+	GetMembership(ctx context.Context, in *ClusterMembershipRequest, opts ...grpc.CallOption) (*ClusterMembershipResponse, error)
 }
 
 type clusterControlClient struct {
@@ -62,6 +65,16 @@ func (c *clusterControlClient) ChangeMember(ctx context.Context, in *ClusterMemb
 	return out, nil
 }
 
+func (c *clusterControlClient) GetMembership(ctx context.Context, in *ClusterMembershipRequest, opts ...grpc.CallOption) (*ClusterMembershipResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClusterMembershipResponse)
+	err := c.cc.Invoke(ctx, ClusterControl_GetMembership_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ClusterControlServer is the server API for ClusterControl service.
 // All implementations must embed UnimplementedClusterControlServer
 // for forward compatibility.
@@ -71,6 +84,8 @@ func (c *clusterControlClient) ChangeMember(ctx context.Context, in *ClusterMemb
 type ClusterControlServer interface {
 	GetStatus(context.Context, *ClusterStatusRequest) (*ClusterStatusResponse, error)
 	ChangeMember(context.Context, *ClusterMemberRequest) (*ClusterMemberResponse, error)
+	// 管理员查询当前 Leader 的成员视图，供 Operator 分阶段编排使用。
+	GetMembership(context.Context, *ClusterMembershipRequest) (*ClusterMembershipResponse, error)
 	mustEmbedUnimplementedClusterControlServer()
 }
 
@@ -86,6 +101,9 @@ func (UnimplementedClusterControlServer) GetStatus(context.Context, *ClusterStat
 }
 func (UnimplementedClusterControlServer) ChangeMember(context.Context, *ClusterMemberRequest) (*ClusterMemberResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ChangeMember not implemented")
+}
+func (UnimplementedClusterControlServer) GetMembership(context.Context, *ClusterMembershipRequest) (*ClusterMembershipResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetMembership not implemented")
 }
 func (UnimplementedClusterControlServer) mustEmbedUnimplementedClusterControlServer() {}
 func (UnimplementedClusterControlServer) testEmbeddedByValue()                        {}
@@ -144,6 +162,24 @@ func _ClusterControl_ChangeMember_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ClusterControl_GetMembership_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClusterMembershipRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).GetMembership(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_GetMembership_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).GetMembership(ctx, req.(*ClusterMembershipRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ClusterControl_ServiceDesc is the grpc.ServiceDesc for ClusterControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -158,6 +194,10 @@ var ClusterControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ChangeMember",
 			Handler:    _ClusterControl_ChangeMember_Handler,
+		},
+		{
+			MethodName: "GetMembership",
+			Handler:    _ClusterControl_GetMembership_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

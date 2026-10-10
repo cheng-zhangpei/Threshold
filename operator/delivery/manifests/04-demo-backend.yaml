@@ -1,0 +1,42 @@
+# 可选的 HTTP 验收后端；不是 Threshold 的业务功能或生产后端。
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: threshold-demo-backend-config, namespace: threshold-system}
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      location / { default_type text/plain; return 200 "threshold-demo-backend-ok\n"; }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: threshold-demo-backend, namespace: threshold-system}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: threshold-demo-backend}}
+  template:
+    metadata: {labels: {app: threshold-demo-backend}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: backend
+          image: nginx@sha256:b972f831f200b19ef0767938224f9711e74cd783718738cd7405d5cabf75c442
+          ports: [{containerPort: 8080}]
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          readinessProbe:
+            httpGet: {path: /, port: 8080}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/conf.d/default.conf, subPath: default.conf, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: threshold-demo-backend-config}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: threshold-demo-backend, namespace: threshold-system}
+spec:
+  selector: {app: threshold-demo-backend}
+  ports: [{port: 8080, targetPort: 8080}]

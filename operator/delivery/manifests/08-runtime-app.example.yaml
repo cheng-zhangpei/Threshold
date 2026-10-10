@@ -1,0 +1,12 @@
+# 使用 kubectl patch ... --type merge --patch-file 本文件，不直接 apply。
+# 只改变运行中的 App，不重启 Pod。示例全量托管 demo 的路由字段。
+spec:
+  runtime:
+    apps:
+      - id: demo
+        state: present
+        domains: [demo.internal, threshold-demo-backend.threshold-system.svc.cluster.local]
+        paths: ['/']
+        backends: ['threshold-demo-backend.threshold-system.svc.cluster.local:8080']
+        subnet: ''
+        lbPolicy: ''

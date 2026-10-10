@@ -1,0 +1,4 @@
+# 即使离线构建目录里出现其他文件，也只允许这两个公共构建产物进入上下文。
+**
+!threshold-operator
+!ca-certificates.crt

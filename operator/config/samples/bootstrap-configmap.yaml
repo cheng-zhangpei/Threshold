@@ -1,0 +1,49 @@
+# 与 ThresholdCluster 同命名空间；这是输入模板，不是 Operator 拥有的生成结果。
+# 示例后端必须替换为真实可达且受控的服务，不能直接视为可部署的业务配置。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: threshold-bootstrap
+  namespace: threshold-system
+data:
+  server.yaml: |
+    grpc:
+      dynamic_key:
+        enabled: true
+        rotation_seconds: 60
+        tolerance_buckets: 1
+    direct_connect:
+      enabled: true
+      dynamic_key:
+        enabled: true
+      dial_timeout: 5s
+      tls_handshake_timeout: 5s
+      max_conns: 1000
+      max_payload_size: 1048576
+    router:
+      enabled: true
+    dispatch:
+      enabled: false
+    fingerprint:
+      match_mode: standard
+    portrait:
+      enable: false
+    security_runtime:
+      enabled: true
+      cluster_security:
+        mode: strict
+      upstream:
+        apps:
+          - id: demo
+            domains: [demo.internal]
+            paths: ['/']
+            subnet: 10.0.0.0/8
+            backends: ['10.0.0.10:8080']
+  router_rules.yaml: |
+    rules:
+      - id: tcp_demo
+        match:
+          method: TCP
+          path: '*'
+        risk_level: L0
+        priority: 1

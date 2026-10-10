@@ -7,6 +7,8 @@ option go_package = "Threshold/pkg/proto/pb";
 service ClusterControl {
   rpc GetStatus(ClusterStatusRequest) returns (ClusterStatusResponse);
   rpc ChangeMember(ClusterMemberRequest) returns (ClusterMemberResponse);
+  // 管理员查询当前 Leader 的成员视图，供 Operator 分阶段编排使用。
+  rpc GetMembership(ClusterMembershipRequest) returns (ClusterMembershipResponse);
 }
 message ClusterStatusRequest {}
 message ClusterStatusResponse {
@@ -28,4 +30,19 @@ message ClusterMemberResponse {
   bool success = 1;
   string reason = 2;
   uint64 index = 3;
+}
+
+message ClusterMembershipRequest { string token = 1; }
+message ClusterMemberInfo {
+  uint64 id = 1;
+  bool learner = 2;
+  uint64 match_index = 3;
+  string endpoint = 4;
+}
+message ClusterMembershipResponse {
+  uint64 leader = 1;
+  uint64 commit = 2;
+  uint64 applied = 3;
+  repeated ClusterMemberInfo members = 4;
+  repeated uint64 retired_ids = 5;
 }

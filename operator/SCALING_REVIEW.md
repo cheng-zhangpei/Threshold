@@ -1,0 +1,64 @@
+# 逐 Pod 扩缩容：协调者、控制面与资源循环（2026-10-09）
+
+## 当前边界
+
+最新实测进展以 [SCALING_ACCEPTANCE_20261009.md](SCALING_ACCEPTANCE_20261009.md) 为准：新版 Server 已逐 Pod 升级，Operator v4 开启成员协调，真实 3→5→3、五节点动态 App/业务与 Leader 重启通过。下文“尚未在 minikube 实测”等是此前开发阶段的记录，不再表示本轮全部能力状态。
+
+本次代码让 Operator 复用网关内置 ClusterControl gRPC 接口，协调 Raft 成员与 StatefulSet。不是直接修改副本数来模拟共识扩容，也不复制 adminctl 的业务实现。管理员仍可直接使用原控制面，但 Operator 托管成员期间，不要同时手动执行成员变更。
+
+目标副本数支持 3、5、7、9。初始三个 voter 必须能并行启动以形成多数派，仍保留 Parallel；后续扩缩容每轮只增加或减少一个 Pod，不开放 Kubernetes scale 子资源或 HPA。StatefulSet 的 OnDelete 保持不变，本次不自动升级已有 Pod。PVC 在缩容时保留。
+
+本机协调者测试完成了 3→5→3→5、提交后响应丢失、每轮重建协调者、证书缺失拦截、缩容健康门槛与反向修改目标。真实 Server 五进程测试验证了 gRPC 成员查询认证、learner、晋升、Leader 崩溃和配置共识。**这些不等于已在 minikube 实测 Operator 扩缩容**。后续 Operator v3 已部署并通过动态 App 验收，但没有启用 -membership，新 Server 未部署，副本数不变；详见 RELEASE_20261009.md。
+
+## 先看一条扩容链路
+
+用户把 CR 的 replicas 从 3 改为 5。Controller 取缓存中的最新 CR，调用 lifecycle.Reconcile；后者重新读取父资源身份和 generation，读取 StatefulSet、逐 Pod 状态和经过管理员认证的 Leader 成员视图。Plan 只选本轮的一步，Reconcile 执行后入队等待下一轮。
+
+首先在 status.membership.ids 持久化第四个 Pod 的 Raft ID。没有提交 learner 前，不增加 Pod。核验证书、公共模板和保留卷身份后，调用已有 ChangeMember(add-learner)，将第四个成员提交到 Raft。下一轮看到 learner 确实存在，才用 Writer 将节点配置/证书投影准备好，把 StatefulSet 从 3 调到 4。StatefulSet 控制器创建 threshold-3，Operator 自己不直接创建 Pod。
+
+第四个 Pod Ready 还不够，Leader 报告的 Match 必须追上本次观察的 Commit；服务端执行 promote 时还会再次检查日志进度。确认该成员已经是 voter，且现有 Pod 就绪后，才分配第五个 Pod 的身份。然后重复相同流程，使副本数从 4 变为 5。不存在一次把三个 Pod 改成五个的写入。
+
+## 缩容与反向变更
+
+从 5 改为 3 时，先检查准备保留的 Pod 都 Ready，再提交最高序号成员 remove。下一轮确认成员已经移除，才把 StatefulSet 从 5 减到 4。等待最高序号 Pod 实际消失后，缩短 status 中的映射，再处理另一个成员。Operator 没有 Pod/PVC delete 权限；Pod 减少由 StatefulSet 控制器落实。
+
+用户在扩容途中改回 3 时，未提交的身份计划可以取消；已经登记的 learner 必须先 remove，再降低 Pod 数。缩容途中重新扩容时，也要等待退役 Pod 消失，不能把仍在终止的旧进程当成新成员。
+
+Raft 成员 ID 不可复用。status 的数组下标是稳定 Pod 序号，数组值是 Raft ID，例如再扩容可能为 `[1,2,3,6,7]`。新 ID 大于本轮成员、退役墓碑和已保存身份中的最大值。序号相同不代表共识身份相同。新增身份使用 `./data/members/<ID>/` 下独立的 fingerprint、WAL、portrait 和 raft 路径，避免复用保留 PVC 时加载退役 Raft 或旧本地管理员状态；初始三个身份保持原路径兼容。
+
+## 为什么不是 Writer 同步调用控制面
+
+Writer 只生成、核验、提交 Kubernetes 对象。runtimepolicy 管动态 App。lifecycle 位于它们上方，决定何时允许变更资源、何时调用共识接口。它们没有互相回调关系。
+
+当前 Controller 在成员步骤未完成时先等待，成员流程收敛后才执行 App 策略协调；因此一次 CR 同时包含扩容和 App 修改时，App 不承诺先于扩容完成。这是首版明确的顺序，不是跨系统事务。如果迁移因证书或节点健康阻塞，App 声明也会等待；紧急安全操作仍可直接走已有控制面。
+
+## 可恢复性与安全门槛
+
+status 只保存身份映射，不把“RPC 返回成功”当作唯一进度证据。每轮从 Leader 读取实际成员、learner、日志进度和退役 ID，重新推导下一步。请求 ID 由 CR UID、成员 ID、动作生成，同一生命周期重试可以复用 Raft receipt。响应丢失、Leader 改变、Operator 重启时重新观察，不盲目重发一整组步骤。
+
+每次写入前检查父资源 UID、generation、删除状态；status 使用 resourceVersion 进行 CAS。Kubernetes 与 Raft 仍不是原子事务，检查后声明也可能改变，下一轮继续收敛。本版要求一个可写 Operator 实例，没有 leader election、分布式事务或成员调度锁。
+
+扩容前检查引用 TLS Secret 的材料完整性、证书/私钥匹配、CA 链、有效期、业务 SAN、peer SAN 与 serverAuth/clientAuth，以及叶子公钥独立性；不生成 CA，不输出私钥，不隐式替换证书。保留卷必须属于同一 CR UID。未知成员、核心 voter 丢失、异域成员端点等情况停止自动推进，不能靠删除数据或改配置覆盖身份来恢复。
+
+Readiness 和 Match 是观察，节点可能随后崩溃；健康门槛不能承诺消除后续故障。真正成员变更仍由 Raft 旧多数派提交，promotion 仍由服务端校验。没有多数派时停止操作，不回退单机模式。
+
+## Review 顺序
+
+1. `cmd/operator/main.go`：`-membership` 必须同时有 `-apply` 和控制面凭据，默认不启用。
+2. `internal/controller/controller.go`：NewWithCoordinator → reconcile → 正常等待的两秒重新观察；status-only 更新不制造自循环。
+3. `internal/lifecycle/reconcile.go`：读取真实状态 → Plan → 只执行所选步骤；guard、status CAS 与外部副作用边界。
+4. `internal/lifecycle/plan.go`：不做 I/O 的阶段选择；从 3→5 例子逐轮看返回值，不先钻 Kubernetes API 细节。
+5. `internal/runtimepolicy/grpc.go`：按持久化身份逐 Pod 发现 Leader，复用 TLS/Token、GetMembership、ChangeMember；不再假设 ID 等于序号加一。
+6. `internal/resources/bootstrap.go`、`build.go`、`ensure.go`：成员映射、Join、新数据目录、单 Pod 数量变化与原有资源所有权检查。
+7. 主项目 `pkg/proto/cluster.proto` → `server/grpc/cluster_control.go` → `server/consensus/membership.go`：新增管理员查询视图，不另建一套成员写接口。
+8. `internal/lifecycle/*_test.go`：对照响应丢失和缩容再扩容的动作序列。
+
+## 集群实测前需要准备什么
+
+启动参数为 `-in-cluster -namespace threshold-system -apply -runtime-credentials /etc/threshold-control -membership`。凭据目录仍为 `<root>/<namespace>/<cluster>/{ca.crt,token}`，管理员 Token 必须有效。新增 Secret get、Pod get 和 CR status patch 权限；不需要 Secret list/watch 或 Pod/PVC 删除权限。不要在升级后仍沿用旧 Role 或旧 CRD。
+
+先升级 Server 镜像以支持新增 GetMembership，逐个确认原三个节点恢复正常；本次不提供自动滚动升级。然后为 threshold-3、threshold-4 准备独立的 server/peer 证书和私钥，并补到引用 TLS Secret，保留旧节点材料。peer SAN 覆盖 `<cluster>-N.<cluster>-peer`，业务 SAN 覆盖 `<cluster>-client.<namespace>.svc.cluster.local`。配置、凭据、存储和镜像均使用测试环境资源。
+
+部署新单实例 Operator 后，先保持 replicas=3 验证成员映射与控制面认证，再提交 5。观察第四个 learner 登记、第四个 Pod Ready/追平/晋升，再观察第五个，验证新增 Pod 的真实业务与动态 App 行为。之后测 5→3→5，确认旧 PVC 保留、新 Raft ID 不复用，并做中途 Operator 重启与 Leader 变化测试。未通过这组实测前，不将本版称为云原生扩缩容验收完成。
+
+2026-10-09 只读集群检查：API 五项请求均 200，minikube Ready；三个 Threshold、Operator 和后端 Pod 均 Ready，容器重启计数均为 0。CR generation=4、replicas=3、无 membership status；Operator 参数只有 `-apply`，两种镜像仍为此前固定 digest。检查没有修改资源。

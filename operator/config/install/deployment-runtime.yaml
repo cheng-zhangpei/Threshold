@@ -1,0 +1,51 @@
+# 单集群 demo；先独立准备凭据 Secret。没有 -membership，不启用扩缩容。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: threshold-operator
+  namespace: threshold-system
+  labels: {app.kubernetes.io/name: threshold-operator}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: threshold-operator}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: threshold-operator}
+    spec:
+      serviceAccountName: threshold-operator
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: operator
+          image: chengzhangpei/threshold-operator@sha256:b4dc439255251b83e0b0e3b12c73ae28b24646439295510621ba97cbccb16fd1
+          imagePullPolicy: IfNotPresent
+          args: ['-in-cluster', '-namespace', '$(POD_NAMESPACE)', '-apply', '-runtime-credentials', '/etc/threshold-control']
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {apiVersion: v1, fieldPath: metadata.namespace}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - name: threshold-control
+              mountPath: /etc/threshold-control/threshold-system/threshold
+              readOnly: true
+      volumes:
+        - name: threshold-control
+          secret:
+            secretName: threshold-operator-control
+            defaultMode: 0440

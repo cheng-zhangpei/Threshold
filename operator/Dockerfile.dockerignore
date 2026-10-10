@@ -1,0 +1,26 @@
+# 专用白名单：docker build -f operator/Dockerfile .
+**
+!go.mod
+!go.sum
+!pkg/
+!pkg/proto/
+!pkg/proto/pb/
+!pkg/proto/pb/*.go
+!operator/
+!operator/Dockerfile
+!operator/Dockerfile.dockerignore
+!operator/go.mod
+!operator/go.sum
+!operator/cmd/
+!operator/cmd/**
+!operator/internal/
+!operator/internal/**
+**/*_test.go
+**/testdata/**
+**/*.key
+**/*.pem
+**/*.crt
+**/*.yaml
+**/*.json
+**/*.db
+**/*.log

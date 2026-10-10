@@ -1,0 +1,8 @@
+# 本地产物及凭据不能随 Operator 源码发布。
+.cache/
+dist/
+.private/
+admin/data/
+*.key
+admin.token
+kubeconfig*.yaml

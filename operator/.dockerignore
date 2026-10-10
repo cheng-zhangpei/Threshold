@@ -1,0 +1,19 @@
+# 白名单上下文，避免本地 kubeconfig、私钥、测试凭据和文档进入 builder。
+**
+!Dockerfile
+!.dockerignore
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+**/*_test.go
+**/testdata/**
+**/*.key
+**/*.pem
+**/*.crt
+**/*.yaml
+**/*.json
+**/*.db
+**/*.log

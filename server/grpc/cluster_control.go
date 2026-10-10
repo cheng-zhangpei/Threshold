@@ -3,6 +3,7 @@ package grpc
 import (
 	"Threshold/pkg/proto/pb"
 	"context"
+	"fmt"
 	rp "go.etcd.io/raft/v3/raftpb"
 )
 
@@ -48,4 +49,28 @@ func (s *clusterControl) ChangeMember(ctx context.Context, r *pb.ClusterMemberRe
 		return &pb.ClusterMemberResponse{Reason: err.Error()}, nil
 	}
 	return &pb.ClusterMemberResponse{Success: true, Index: result.Index}, nil
+}
+
+// GetMembership 不公开拓扑或进度给匿名客户端；barrier 后读 Leader 视图。
+// 此视图用来做下一步计划，最终 ConfChange 仍重新验证角色、成员及追平条件。
+func (s *clusterControl) GetMembership(ctx context.Context, r *pb.ClusterMembershipRequest) (*pb.ClusterMembershipResponse, error) {
+	h := s.handler
+	if h.cluster == nil {
+		return nil, fmt.Errorf("cluster disabled")
+	}
+	if err := h.cluster.Sync(ctx); err != nil {
+		return nil, err
+	}
+	if err := h.validateAdminToken(r.Token); err != nil {
+		return nil, err
+	}
+	view, err := h.cluster.Group.MembershipView()
+	if err != nil {
+		return nil, err
+	}
+	out := &pb.ClusterMembershipResponse{Leader: view.Leader, Commit: view.Commit, Applied: view.Applied, RetiredIds: view.Retired}
+	for _, m := range view.Members {
+		out.Members = append(out.Members, &pb.ClusterMemberInfo{Id: m.ID, Learner: m.Learner, MatchIndex: m.Match, Endpoint: m.Endpoint})
+	}
+	return out, nil
 }

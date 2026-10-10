@@ -1,0 +1,9 @@
+# 离线备用入口；上下文仅允许 .cache/operator-build 中本次编译的产物。
+# 常规可复现的源码构建入口仍为本目录 Dockerfile。
+FROM scratch
+COPY threshold-operator /usr/local/bin/threshold-operator
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+USER 10001:10001
+WORKDIR /
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/threshold-operator"]

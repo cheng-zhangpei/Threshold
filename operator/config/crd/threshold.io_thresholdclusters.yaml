@@ -1,0 +1,118 @@
+# Step 1: API contract only. Installing this CRD does NOT create any Pods.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: thresholdclusters.threshold.io
+spec:
+  group: threshold.io
+  scope: Namespaced
+  names:
+    plural: thresholdclusters
+    singular: thresholdcluster
+    kind: ThresholdCluster
+    shortNames: [tc]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Replicas
+          type: integer
+          jsonPath: .spec.replicas
+        - name: Image
+          type: string
+          jsonPath: .spec.image
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            status:
+              type: object
+              properties:
+                membership:
+                  type: object
+                  properties:
+                    ids:
+                      type: array
+                      maxItems: 9
+                      items: {type: string, pattern: '^[1-9][0-9]*$'}
+            spec:
+              type: object
+              required:
+                - image
+                - configMapName
+                - tlsSecretName
+                - credentialsSecretName
+                - storage
+              properties:
+                runtime:
+                  type: object
+                  description: Running App policy reconciled through the Raft Leader, not Pod restart. Requires explicit operator runtime credentials.
+                  properties:
+                    apps:
+                      type: array
+                      maxItems: 64
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [id]
+                      items:
+                        type: object
+                        required: [id]
+                        properties:
+                          id: {type: string, minLength: 1, maxLength: 128}
+                          state: {type: string, enum: [present, absent], default: present}
+                          domains: {type: array, maxItems: 64, items: {type: string, minLength: 1, maxLength: 2048}}
+                          paths: {type: array, maxItems: 64, items: {type: string, minLength: 1, maxLength: 2048}}
+                          backends: {type: array, maxItems: 64, items: {type: string, minLength: 1, maxLength: 2048}}
+                          subnet: {type: string, maxLength: 128}
+                          lbPolicy: {type: string, maxLength: 128}
+                image:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                  pattern: '^\S+$'
+                  description: Server image reference. Prefer a tested immutable digest; image existence is not checked by this schema.
+                replicas:
+                  type: integer
+                  default: 3
+                  enum: [3, 5, 7, 9]
+                  description: Desired voter count. Requires explicit membership coordinator; changes proceed one learner/Pod at a time, never by direct bulk Pod-count updates.
+                configMapName:
+                  type: string
+                  minLength: 1
+                  maxLength: 253
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                  description: Existing same-namespace input ConfigMap containing common server.yaml and router_rules.yaml. Operator derives per-node files in a separate owned ConfigMap; this is not the live security control plane.
+                tlsSecretName:
+                  type: string
+                  minLength: 1
+                  maxLength: 253
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                  description: Existing same-namespace Secret for business TLS and peer mTLS. Certificate provisioning is outside this initial API.
+                credentialsSecretName:
+                  type: string
+                  minLength: 1
+                  maxLength: 253
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                  description: Existing same-namespace Secret containing THRESHOLD_MASTER_SECRET and THRESHOLD_RAFT_SECRET. Do not put secret values in the CR.
+                storage:
+                  type: object
+                  required: [size]
+                  properties:
+                    size:
+                      type: string
+                      pattern: '^[1-9][0-9]*(Mi|Gi|Ti)$'
+                      description: Capacity for EACH node, not a shared database volume. Initial API accepts positive whole Mi/Gi/Ti values.
+                    storageClassName:
+                      type: string
+                      maxLength: 253
+                      pattern: '^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$'
+                      description: Omit to use the cluster default; an empty string explicitly selects no storage class. No automatic volume expansion is promised.
+          required: [spec]

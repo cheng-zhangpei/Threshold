@@ -1,0 +1,15 @@
+# 第一轮只交给 observe-only Operator；当前不应据此启动业务节点。
+apiVersion: threshold.io/v1alpha1
+kind: ThresholdCluster
+metadata:
+  name: threshold
+  namespace: threshold-system
+spec:
+  image: chengzhangpei/threshold-server@sha256:82b689058b859f265a02a41cfc7879a8f1eec71119b2610a2d24b6cfdb2bacd6
+  replicas: 3
+  configMapName: threshold-bootstrap
+  tlsSecretName: threshold-tls
+  credentialsSecretName: threshold-credentials
+  storage:
+    size: 2Gi
+    storageClassName: standard

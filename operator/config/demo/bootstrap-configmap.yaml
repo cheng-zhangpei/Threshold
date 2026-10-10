@@ -1,0 +1,52 @@
+# 公共输入模板，Operator 后续派生三份节点配置，不需要手填 Raft ID 和 peer IP。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: threshold-bootstrap
+  namespace: threshold-system
+data:
+  server.yaml: |
+    grpc:
+      dynamic_key:
+        enabled: true
+        rotation_seconds: 60
+        tolerance_buckets: 1
+    direct_connect:
+      enabled: true
+      dynamic_key:
+        enabled: true
+        rotation_seconds: 60
+        tolerance_buckets: 1
+      dial_timeout: 5s
+      tls_handshake_timeout: 5s
+      max_conns: 1000
+      max_payload_size: 1048576
+    router:
+      enabled: true
+    dispatch:
+      enabled: false
+    fingerprint:
+      match_mode: standard
+    portrait:
+      # 首次部署只验证启动/共识/传输；后续单独启用画像并验证其异步拦截行为。
+      enable: false
+    security_runtime:
+      enabled: true
+      cluster_security:
+        mode: strict
+      upstream:
+        apps:
+          - id: demo
+            domains: [demo.internal, threshold-demo-backend.threshold-system.svc.cluster.local]
+            paths: ['/']
+            # 约定后续创建同名 Service。该文件不会创建后端，不能声称后端已经可达。
+            # 不配置宽网段；Stream Target 必须与这里声明的 backend 地址精确匹配。
+            backends: ['threshold-demo-backend.threshold-system.svc.cluster.local:8080']
+  router_rules.yaml: |
+    rules:
+      - id: tcp_demo
+        match:
+          method: TCP
+          path: '*'
+        risk_level: L0
+        priority: 1

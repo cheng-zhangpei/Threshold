@@ -1,0 +1,55 @@
+# 初版只管理一个命名空间；安装者先准备 namespace 和 CRD。
+# 本文件只声明身份与权限，不会启动 Operator Pod，也不会启动 Threshold 集群。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: threshold-operator
+  namespace: threshold-system
+# Operator Pod 需要集群身份。业务 Server Pod 仍明确禁止自动挂载 Token。
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: threshold-operator
+  namespace: threshold-system
+rules:
+  # CR 来自 informer；提交前再 GET 核对身份，不修改用户的 CR。
+  - apiGroups: [threshold.io]
+    resources: [thresholdclusters]
+    verbs: [get, list, watch]
+  # 仅更新协调进度，不修改用户 spec。
+  - apiGroups: [threshold.io]
+    resources: [thresholdclusters/status]
+    verbs: [patch]
+  # 扩容前核验引用证书与逐 Pod 就绪；不授予 Secret 列表/监听或 Pod 写入。
+  - apiGroups: ['']
+    resources: [secrets, pods]
+    verbs: [get]
+  # 公共模板 GET，派生配置和 Service create/patch；不删除、不强制接管。
+  - apiGroups: ['']
+    resources: [configmaps, services]
+    verbs: [get, create, patch]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, create, patch]
+  # 只核对保留卷的集群身份；创建 PVC 由 StatefulSet 控制器完成。
+  - apiGroups: ['']
+    resources: [persistentvolumeclaims]
+    verbs: [get]
+# 不授予 Pod/PVC 删除或 CRD 安装；Raft 调整另需网关管理员 Token。
+# 注意：能创建工作负载本身就是高权限，间接可引用 Secret；仅限可信管理员使用。
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: threshold-operator
+  namespace: threshold-system
+subjects:
+  - kind: ServiceAccount
+    name: threshold-operator
+    namespace: threshold-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: threshold-operator
