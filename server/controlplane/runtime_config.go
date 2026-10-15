@@ -346,6 +346,20 @@ func validateAppDeleteReferences(cfg *config.SecurityRuntimeConfig, id string) e
 			return fmt.Errorf("app %q is referenced by runtime plugin %q", id, plugin.Name)
 		}
 	}
+	// 与插件引用保持相同规则：先显式移除解析器绑定，再删除 App，
+	// 避免留下再次启用时失效的声明。
+	for _, parser := range cfg.SemanticParsers.Parsers {
+		if parser.AppID == id {
+			return fmt.Errorf("app %q is referenced by semantic parser %q", id, parser.Name)
+		}
+	}
+	if policy := cfg.SemanticParsers.Identity; policy != nil {
+		for _, binding := range policy.Bindings {
+			if binding.AppID == id {
+				return fmt.Errorf("app %q is referenced by semantic identity binding", id)
+			}
+		}
+	}
 	return nil
 }
 

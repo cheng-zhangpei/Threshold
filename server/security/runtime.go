@@ -5,6 +5,7 @@ import (
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
 	"Threshold/server/security/runtimeplugin"
+	"Threshold/server/security/semantic"
 	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
 	"fmt"
@@ -24,6 +25,8 @@ type ForwardRequest struct {
 type ForwardResponse struct {
 	Payload []byte
 	Err     error
+	// SemanticEvents 仅包含已配置解析器还原的事实；消息内角色与身份仍是不可信声明。
+	SemanticEvents []semantic.Event
 }
 
 // StreamRequest contains only connection-level facts established before any
@@ -110,6 +113,7 @@ type defaultRuntime struct {
 	identityInjector *identity.Injector
 	sidecarPipeline  *sidecar.Pipeline
 	runtimePlugins   *runtimeplugin.Manager
+	semantics        *semantic.Manager
 	sender           *Sender
 	gate             func(string) error
 }
@@ -124,13 +128,14 @@ func (r *defaultRuntime) SetPolicyGate(gate func(string) error) {
 }
 
 type RuntimeConfig struct {
-	Upstream       *upstream.UpstreamConfig
-	PoolManager    *upstream.PoolManagerConfig
-	Identity       *identity.Config
-	Authz          *authz.AuthzConfig
-	Filter         *filter.FilterConfig
-	Sidecars       *sidecar.Config
-	RuntimePlugins *runtimeplugin.Config
+	Upstream        *upstream.UpstreamConfig
+	PoolManager     *upstream.PoolManagerConfig
+	Identity        *identity.Config
+	Authz           *authz.AuthzConfig
+	Filter          *filter.FilterConfig
+	Sidecars        *sidecar.Config
+	RuntimePlugins  *runtimeplugin.Config
+	SemanticParsers *semantic.Config
 }
 
 type runtimeComponents struct {
@@ -143,6 +148,7 @@ type runtimeComponents struct {
 	identityInjector *identity.Injector
 	sidecarPipeline  *sidecar.Pipeline
 	runtimePlugins   *runtimeplugin.Manager
+	semantics        *semantic.Manager
 	sender           *Sender
 }
 
@@ -163,11 +169,23 @@ func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
 		identityInjector: components.identityInjector,
 		sidecarPipeline:  components.sidecarPipeline,
 		runtimePlugins:   components.runtimePlugins,
+		semantics:        components.semantics,
 		sender:           components.sender,
 	}, nil
 }
 
 func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
+	var appIDs []string
+	if cfg.Upstream != nil {
+		for _, app := range cfg.Upstream.Apps {
+			appIDs = append(appIDs, app.ID)
+		}
+	}
+	// 先验证并构建纯本地解析器，再激活外部插件，避免无效声明留下外部副作用。
+	semanticParsers, err := semantic.NewManager(semanticConfig(cfg.SemanticParsers), appIDs)
+	if err != nil {
+		return nil, fmt.Errorf("semantic parsers: %w", err)
+	}
 	if err := upstream.ValidateConfig(cfg.Upstream); err != nil {
 		return nil, fmt.Errorf("upstream config: %w", err)
 	}
@@ -193,12 +211,6 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sidecar pipeline: %w", err)
 	}
-	appIDs := make([]string, 0)
-	if cfg.Upstream != nil {
-		for _, app := range cfg.Upstream.Apps {
-			appIDs = append(appIDs, app.ID)
-		}
-	}
 	// Sidecar Pipeline owns deployment facts (endpoint/TLS/timeout). The plugin
 	// manager owns only the versioned Runtime contract and its active gRPC
 	// client. Binding before activation prevents SAGE or another Runtime from
@@ -213,13 +225,16 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 	}
 	tokenManager := authz.NewTokenManager(authzSecret(cfg.Authz))
 	sender := NewSender(poolManager)
+	// 各协议共用同一操作执行器，避免接入模式或 Adapter 各维护一套插件事务。
+	// Stream V1 目前只有连接计划；增量解析器还原操作后再接入此执行器。
+	executor := &EffectExecutor{plugins: runtimePlugins, semantics: semanticParsers}
 	httpAdapter := NewHTTPAdapter(upstreamRouter, poolManager, identityInjector, crossAppAuthz, fieldScrubber, tokenManager).
 		withSender(sender).
-		WithRuntimePlugins(runtimePlugins)
-	genericAdapter := NewGenericAdapter(upstreamRouter, poolManager).withSender(sender)
+		withExecutor(executor)
+	genericAdapter := NewGenericAdapter(upstreamRouter, poolManager).withSender(sender).withExecutor(executor)
 
 	return &runtimeComponents{
-		adapters:         []Adapter{httpAdapter},
+		adapters:         []Adapter{&AgentAdapter{http: httpAdapter, semantics: semanticParsers}, httpAdapter},
 		fallback:         genericAdapter,
 		upstreamRouter:   upstreamRouter,
 		poolManager:      poolManager,
@@ -228,6 +243,7 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 		identityInjector: identityInjector,
 		sidecarPipeline:  sidecarPipeline,
 		runtimePlugins:   runtimePlugins,
+		semantics:        semanticParsers,
 		sender:           sender,
 	}, nil
 }
@@ -240,6 +256,7 @@ func authzSecret(cfg *authz.AuthzConfig) string {
 }
 
 func (r *defaultRuntime) Process(req *ForwardRequest) *ForwardResponse {
+	// 必须在读取 DeviceUUID 及调用集群策略门之前检查，避免畸形调用触发 panic。
 	if req == nil {
 		return &ForwardResponse{Err: fmt.Errorf("forward request is nil")}
 	}
@@ -295,6 +312,11 @@ func (r *defaultRuntime) PlanStream(req *StreamRequest) (*StreamPlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stream route: %w", err)
 	}
+	// 没有增量消息解析器时，Stream 不能绕过该 App 显式配置的语义检查。
+	// 路径在连接阶段不可见，因此保守拒绝整个受保护 App 的不透明连接。
+	if r.semantics.RequiresApp(app.ID) {
+		return nil, fmt.Errorf("semantic parser requires complete messages; Stream V1 is not supported for app %q", app.ID)
+	}
 	return &StreamPlan{Target: req.Target, AppID: app.ID}, nil
 }
 
@@ -303,6 +325,11 @@ func (r *defaultRuntime) DialStream(appID, target string, timeout time.Duration)
 	defer r.mu.RUnlock()
 	if r.closed {
 		return nil, fmt.Errorf("security runtime is closed")
+	}
+	// PlanStream 与 DialStream 之间可能发布新配置；必须在实际拨号使用的同一代
+	// 配置下复核，不能拿旧计划绕过刚刚开启的语义保护。
+	if r.semantics.RequiresApp(appID) {
+		return nil, fmt.Errorf("semantic parser requires complete messages; Stream V1 is not supported for app %q", appID)
 	}
 	if r.sender == nil {
 		return nil, fmt.Errorf("security runtime sender is unavailable")
@@ -354,6 +381,7 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 	r.identityInjector = components.identityInjector
 	r.sidecarPipeline = components.sidecarPipeline
 	r.runtimePlugins = components.runtimePlugins
+	r.semantics = components.semantics
 	r.sender = components.sender
 	r.mu.Unlock()
 	if oldPoolManager != nil {
@@ -435,11 +463,18 @@ func mergeRuntimeConfig(current, update RuntimeConfig) RuntimeConfig {
 	if update.RuntimePlugins != nil {
 		merged.RuntimePlugins = clonedUpdate.RuntimePlugins
 	}
+	if update.SemanticParsers != nil {
+		merged.SemanticParsers = clonedUpdate.SemanticParsers
+	}
 	return merged
 }
 
 func cloneRuntimeConfig(cfg RuntimeConfig) RuntimeConfig {
 	cloned := RuntimeConfig{}
+	if cfg.SemanticParsers != nil {
+		value := semantic.CloneConfig(*cfg.SemanticParsers)
+		cloned.SemanticParsers = &value
+	}
 	if cfg.Upstream != nil {
 		value := upstream.UpstreamConfig{Apps: make([]upstream.AppConfig, len(cfg.Upstream.Apps))}
 		for i, app := range cfg.Upstream.Apps {
@@ -502,4 +537,11 @@ func cloneRuntimeConfig(cfg RuntimeConfig) RuntimeConfig {
 		cloned.RuntimePlugins = &value
 	}
 	return cloned
+}
+
+func semanticConfig(cfg *semantic.Config) semantic.Config {
+	if cfg == nil {
+		return semantic.Config{}
+	}
+	return *cfg
 }

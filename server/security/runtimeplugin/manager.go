@@ -14,6 +14,7 @@ import (
 	"time"
 
 	pb "Threshold/pkg/proto/pb"
+	"Threshold/server/security/semantic"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -22,15 +23,16 @@ import (
 const maxPluginConfigSize = 1 << 20
 
 type Request struct {
-	RequestID  string
-	ConnID     string
-	DeviceUUID string
-	AppID      string
-	Target     string
-	Protocol   string
-	Method     string
-	Path       string
-	Body       []byte
+	RequestID      string
+	ConnID         string
+	DeviceUUID     string
+	AppID          string
+	Target         string
+	Protocol       string
+	Method         string
+	Path           string
+	Body           []byte
+	SemanticEvents []semantic.Event
 }
 
 type DecisionToken struct {
@@ -189,7 +191,7 @@ func (m *Manager) Decide(ctx context.Context, req Request) (Decision, error) {
 		Context: &pb.PluginRequestContext{RequestId: req.RequestID, ConnectionId: req.ConnID, DeviceUuid: req.DeviceUUID,
 			AppId: req.AppID, Target: req.Target, Protocol: req.Protocol},
 		Operation: &pb.PluginOperation{Namespace: operation.Namespace, Name: operation.Name, Method: req.Method,
-			Path: req.Path, ParametersJson: string(parametersJSON), BodyJson: bodyJSON},
+			Path: req.Path, ParametersJson: string(parametersJSON), BodyJson: bodyJSON, SemanticEvents: pluginSemanticEvents(req.SemanticEvents)},
 	})
 	cancel()
 	if err != nil {
@@ -210,6 +212,27 @@ func (m *Manager) Decide(ctx context.Context, req Request) (Decision, error) {
 	default:
 		return Decision{}, fmt.Errorf("runtime plugin %q returned unspecified decision", plugin.spec.Name)
 	}
+}
+
+// pluginSemanticEvents 明确区分网关解析器标识和正文自称字段。
+// BoundIdentity 只来自网关的管理员绑定，不代表消息内容或对端经过密码学验证。
+func pluginSemanticEvents(events []semantic.Event) []*pb.PluginSemanticEvent {
+	var result []*pb.PluginSemanticEvent
+	for _, event := range events {
+		var bound *pb.PluginBoundIdentity
+		if identity := event.Identity; identity != nil {
+			bound = &pb.PluginBoundIdentity{TenantId: identity.TenantID, SubjectId: identity.SubjectID, SubjectKind: identity.SubjectKind, PeerId: identity.PeerID}
+		}
+		result = append(result, &pb.PluginSemanticEvent{
+			ParserName: event.ParserName, ParserKind: event.ParserKind, Direction: string(event.Direction),
+			MessageIndex: int32(event.MessageIndex), Content: event.Content,
+			ClaimedAgentId: event.Claims.AgentID, ClaimedMessageId: event.Claims.MessageID,
+			ClaimedTaskId: event.Claims.TaskID, ClaimedSender: event.Claims.Sender,
+			ClaimedRecipient: event.Claims.Recipient, ClaimedRole: event.Claims.Role, ClaimedKind: event.Claims.Kind,
+			BoundIdentity: bound,
+		})
+	}
+	return result
 }
 
 func (m *Manager) Commit(ctx context.Context, token DecisionToken) error {

@@ -67,6 +67,33 @@ message PluginOperation {
   string path = 4;
   string parameters_json = 5;
   string body_json = 6;
+  // 解析器还原的事实；claimed_* 全部是消息声明，不是认证主体或授权。
+  repeated PluginSemanticEvent semantic_events = 7;
+}
+
+// 可信设备身份仍来自 PluginRequestContext；不要把正文角色解释为授权。
+message PluginSemanticEvent {
+  string parser_name = 1;
+  string parser_kind = 2;
+  string direction = 3;
+  int32 message_index = 4;
+  string content = 5;
+  string claimed_agent_id = 6;
+  string claimed_message_id = 7;
+  string claimed_task_id = 8;
+  string claimed_sender = 9;
+  string claimed_recipient = 10;
+  string claimed_role = 11;
+  string claimed_kind = 12;
+  // 管理员配置背书的调用者/获准对端，不是消息声明，也不是端到端身份签名。
+  PluginBoundIdentity bound_identity = 13;
+}
+
+message PluginBoundIdentity {
+  string tenant_id = 1;
+  string subject_id = 2;
+  string subject_kind = 3;
+  string peer_id = 4;
 }
 
 message PluginDecisionRequest {

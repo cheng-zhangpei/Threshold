@@ -21,10 +21,34 @@ func TestRuntimeAdaptersShareOneSender(t *testing.T) {
 	}
 	defer runtime.(*defaultRuntime).Close()
 	implementation := runtime.(*defaultRuntime)
-	httpAdapter := implementation.adapters[0].(*HTTPAdapter)
+	agentAdapter := implementation.adapters[0].(*AgentAdapter)
+	httpAdapter := implementation.adapters[1].(*HTTPAdapter)
+	if agentAdapter.http != httpAdapter {
+		t.Fatal("AgentAdapter does not share HTTP security chain")
+	}
 	genericAdapter := implementation.fallback.(*GenericAdapter)
 	if implementation.sender == nil || httpAdapter.sender != implementation.sender || genericAdapter.sender != implementation.sender {
 		t.Fatal("Runtime Adapters do not share the Runtime-owned Sender")
+	}
+	// 共享发送器还不够：插件裁决与发送前后的提交边界也必须由同一执行器负责。
+	if httpAdapter.executor == nil || httpAdapter.executor != genericAdapter.executor || httpAdapter.executor.plugins != implementation.runtimePlugins {
+		t.Fatal("Runtime Adapters do not share the generation-owned EffectExecutor")
+	}
+}
+
+func TestRuntimeNilRequestRejectedBeforePolicyGate(t *testing.T) {
+	rt, err := NewRuntime(RuntimeConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rt.(*defaultRuntime)
+	defer r.Close()
+	r.SetPolicyGate(func(string) error {
+		t.Fatal("nil request must not reach the policy gate")
+		return nil
+	})
+	if result := r.Process(nil); result.Err == nil {
+		t.Fatal("nil request must fail without panicking")
 	}
 }
 

@@ -27,6 +27,7 @@ type dataPathPluginServer struct {
 	commits          int
 	aborts           int
 	rejectGeneration string
+	lastRequest      *pb.PluginDecisionRequest
 }
 
 func (s *dataPathPluginServer) GetInfo(context.Context, *pb.PluginInfoRequest) (*pb.PluginInfoReply, error) {
@@ -47,10 +48,11 @@ func (s *dataPathPluginServer) GetStatus(context.Context, *pb.PluginStatusReques
 	defer s.mu.Unlock()
 	return &pb.PluginStatusReply{InstanceId: "sage-support", ActiveGeneration: s.generation, Ready: true}, nil
 }
-func (s *dataPathPluginServer) Decide(context.Context, *pb.PluginDecisionRequest) (*pb.PluginDecisionReply, error) {
+func (s *dataPathPluginServer) Decide(_ context.Context, req *pb.PluginDecisionRequest) (*pb.PluginDecisionReply, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.decides++
+	s.lastRequest = req
 	decision := pb.PluginDecision_PLUGIN_DECISION_DENY
 	transactionID := ""
 	if s.allow {

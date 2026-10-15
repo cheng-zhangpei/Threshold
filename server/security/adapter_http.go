@@ -5,6 +5,7 @@ import (
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
 	"Threshold/server/security/runtimeplugin"
+	"Threshold/server/security/semantic"
 	"Threshold/server/security/upstream"
 	"bufio"
 	"bytes"
@@ -12,7 +13,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,20 +23,29 @@ import (
 const maxBodySize = 1 << 20 // 1MB: HTTP body 大小上限
 
 type HTTPAdapter struct {
-	router         *upstream.Router
-	injector       *identity.Injector
-	whitelist      *authz.Whitelist
-	scrubber       *filter.Scrubber
-	tokenMgr       *authz.TokenManager
-	runtimePlugins *runtimeplugin.Manager
-	sender         *Sender
+	router    *upstream.Router
+	injector  *identity.Injector
+	whitelist *authz.Whitelist
+	scrubber  *filter.Scrubber
+	tokenMgr  *authz.TokenManager
+	executor  *EffectExecutor
+	sender    *Sender
 }
 
 // WithRuntimePlugins installs the fully activated external Runtime plugin
 // manager. Configuration and remote readiness are verified before this adapter
 // becomes visible to requests.
 func (a *HTTPAdapter) WithRuntimePlugins(manager *runtimeplugin.Manager) *HTTPAdapter {
-	a.runtimePlugins = manager
+	a.executor = &EffectExecutor{}
+	if manager != nil {
+		a.executor.plugins = manager
+	}
+	return a
+}
+
+// withExecutor 由 Runtime 装配公共执行器；HTTP 只保留协议特有的解析和过滤。
+func (a *HTTPAdapter) withExecutor(executor *EffectExecutor) *HTTPAdapter {
+	a.executor = executor
 	return a
 }
 
@@ -67,6 +79,14 @@ func (a *HTTPAdapter) Detect(payload []byte) bool {
 }
 
 func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
+	return a.handle(req, false)
+}
+
+// handle 共用 HTTP 的固定安全链；AgentAdapter 只增加业务边界，不复制授权和发送。
+func (a *HTTPAdapter) handle(req *ForwardRequest, agent bool) *ForwardResponse {
+	if req == nil {
+		return &ForwardResponse{Err: fmt.Errorf("forward request is nil")}
+	}
 	parsed, err := parseHTTP(req.RawPayload)
 	if err != nil {
 		return &ForwardResponse{Err: fmt.Errorf("parse HTTP: %w", err)}
@@ -84,6 +104,23 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 	destApp, err = a.router.Resolve(parsed.Host, parsed.Path)
 	if err != nil {
 		return &ForwardResponse{Err: fmt.Errorf("route: %w", err)}
+	}
+	var semantics *semantic.Manager
+	if a.executor != nil {
+		semantics = a.executor.semantics
+	}
+	protected := semantics.Matches(semantic.Input{AppID: destApp.ID, Path: parsed.Path, Direction: semantic.Request}) ||
+		semantics.Matches(semantic.Input{AppID: destApp.ID, Path: parsed.Path, Direction: semantic.Response})
+	if (protected || semantics.RequiresIdentity(destApp.ID)) && !agent {
+		return &ForwardResponse{Err: fmt.Errorf("semantic parser: protected endpoint requires AgentAdapter")}
+	}
+	if agent {
+		if !protected {
+			return &ForwardResponse{Err: fmt.Errorf("semantic parser: Agent endpoint is not configured")}
+		}
+		if err := validateAgentHTTP(parsed); err != nil {
+			return &ForwardResponse{Err: err}
+		}
 	}
 
 	// 同应用请求: source 和 dest 相同，或 source 未确定
@@ -142,60 +179,59 @@ func (a *HTTPAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 		}
 		return &ForwardResponse{Err: fmt.Errorf("cross-app denied: %s → %s", srcID, destApp.ID)}
 	}
-	// 这里正式进入插件化的生态，在这行注释之前是fixed的逻辑。这个逻辑是不能变的，是我们Threshold单节点的可信根。
-	// Phase 2.5a: invoke the generic out-of-process Runtime plugin selected by
-	// trusted AppID/method/path bindings. A configured scope is fail-closed:
-	// unmodeled operations, timeouts and malformed replies never reach backend.
-	var pluginDecision runtimeplugin.Decision
-	if a.runtimePlugins != nil {
-		requestID := fmt.Sprintf("%s:%d", req.ConnID, time.Now().UnixNano())
-		// 这个函数会路由，将req路由到对应的client去发送
-		pluginDecision, err = a.runtimePlugins.Decide(context.Background(), runtimeplugin.Request{
-			RequestID: requestID, ConnID: req.ConnID, DeviceUUID: req.DeviceUUID, AppID: destApp.ID,
-			Target: req.Target, Protocol: "http", Method: parsed.Method, Path: parsed.Path, Body: parsed.Body,
-		})
-		if err != nil {
-			return &ForwardResponse{Err: fmt.Errorf("runtime plugin deny: %w", err)}
-		}
-		if !pluginDecision.Allowed {
-			return &ForwardResponse{Err: fmt.Errorf("runtime plugin %s deny: %s", pluginDecision.PluginName, pluginDecision.Reason)}
-		}
-		if pluginDecision.Token != nil && pluginDecision.CommitMode == runtimeplugin.CommitBeforeEffect {
-			if commitErr := a.runtimePlugins.Commit(context.Background(), *pluginDecision.Token); commitErr != nil {
-				abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = a.runtimePlugins.Abort(abortCtx, *pluginDecision.Token)
-				abortCancel()
-				return &ForwardResponse{Err: fmt.Errorf("runtime plugin durable pre-commit failed before backend effect: %w", commitErr)}
-			}
-		}
-	}
 	scrubRes := <-scrubCh
 	finalHeaders := a.injector.Inject(scrubRes.headers, destApp.ID)
 	fullReq := encodeHTTP(parsed.Method, parsed.RawURI, parsed.Host, finalHeaders, parsed.Body)
-	// ========================================================
-	// Phase 3: 转发到目标应用后端
-	// ========================================================
-	resp, err := a.forward(destApp.ID, fullReq)
-	if err != nil {
-		if pluginDecision.Token != nil && pluginDecision.CommitMode == runtimeplugin.CommitAfterEffect {
-			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = a.runtimePlugins.Abort(abortCtx, *pluginDecision.Token)
-			abortCancel()
+	// HTTP Adapter 在此交出完整操作，不再独占插件的事务时序。
+	// 固定授权/字段过滤完成后，公共执行器先裁决，再且仅调用一次 Sender。
+	operation := &runtimeplugin.Request{
+		RequestID: fmt.Sprintf("%s:%d", req.ConnID, time.Now().UnixNano()),
+		ConnID:    req.ConnID, DeviceUUID: req.DeviceUUID, AppID: destApp.ID,
+		Target: req.Target, Protocol: "http", Method: parsed.Method, Path: parsed.Path, Body: parsed.Body,
+	}
+	if a.executor != nil && a.executor.semantics.Matches(semantic.Input{AppID: destApp.ID, Path: parsed.Path, Direction: semantic.Request}) {
+		encoding := parsed.Headers["Content-Encoding"]
+		if encoding != "" && !strings.EqualFold(encoding, "identity") {
+			return &ForwardResponse{Err: fmt.Errorf("semantic parser request denied: unsupported content encoding %q", encoding)}
 		}
+	}
+	result, err := a.executor.ExecuteParsed(context.Background(), operation, decodeSemanticHTTPResponse, func() ([]byte, error) {
+		return a.forward(destApp.ID, fullReq)
+	})
+	if err != nil {
 		return &ForwardResponse{Err: err}
 	}
-	if pluginDecision.Token != nil && pluginDecision.CommitMode == runtimeplugin.CommitAfterEffect {
-		if commitErr := a.runtimePlugins.Commit(context.Background(), *pluginDecision.Token); commitErr != nil {
-			return &ForwardResponse{Err: fmt.Errorf("backend effect completed but runtime plugin Commit failed: %w", commitErr)}
-		}
-	}
+	resp := result.Payload
 	// ========================================================
 	// Phase 4: 响应过滤
 	// ========================================================
 	respHeaders, respBody := splitHTTPResponse(resp)
 	scrubbedRespHeaders := a.scrubber.ScrubResponse(respHeaders, destApp.ID)
 	fullResp := encodeHTTPResponse(resp, scrubbedRespHeaders, respBody)
-	return &ForwardResponse{Payload: fullResp}
+	return &ForwardResponse{Payload: fullResp, SemanticEvents: result.Events}
+}
+
+// decodeSemanticHTTPResponse 只为显式开启响应解析的作用域调用，
+// 通过标准库还原消息体，不把 HTTP 头、chunked 编码或任意网络分片当 Agent 文本。
+// 应用层 gzip 等内容编码未在此解压，必须显式拒绝，避免检查的是压缩数据而非真实内容。
+func decodeSemanticHTTPResponse(raw []byte) ([]byte, error) {
+	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(raw)), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	encoding := response.Header.Get("Content-Encoding")
+	if encoding != "" && encoding != "identity" {
+		return nil, fmt.Errorf("unsupported content encoding %q", encoding)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxBodySize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxBodySize {
+		return nil, fmt.Errorf("semantic response exceeds %d bytes", maxBodySize)
+	}
+	return body, nil
 }
 
 // validateCrossAppToken 从 Header 中提取跨应用 Token 并校验
@@ -236,6 +272,9 @@ func parseHTTP(raw []byte) (*ParsedHTTP, error) {
 
 	headers := make(map[string]string, len(req.Header))
 	for k, v := range req.Header {
+		if len(v) > 1 && (k == "Content-Type" || k == "Content-Encoding") {
+			return nil, fmt.Errorf("ambiguous repeated content header")
+		}
 		if len(v) > 0 {
 			headers[k] = v[0]
 		}
@@ -246,9 +285,11 @@ func parseHTTP(raw []byte) (*ParsedHTTP, error) {
 		cleanPath = "/"
 	}
 
-	cleanURI := cleanPath
+	// 安全检查使用已解码、规范化的 Path，但发往后端必须重新转义。直接拼 Path 会
+	// 将路径中的 %3f/%23 或转义换行变成请求行语法，造成检查路径与后端解释不同。
+	cleanURI := (&url.URL{Path: cleanPath}).EscapedPath()
 	if req.URL.RawQuery != "" {
-		cleanURI = cleanPath + "?" + req.URL.RawQuery
+		cleanURI += "?" + req.URL.RawQuery
 	}
 
 	return &ParsedHTTP{

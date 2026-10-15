@@ -1,0 +1,63 @@
+# 语义解析示例片段：合并进自己的 server.yaml，不能直接覆盖真实 App/后端配置。
+# 只有明确消息边界的 HTTP 请求—响应路径支持本例；不是任意模型 API 或 A2A 标准。
+security_runtime:
+  enabled: true
+  upstream:
+    apps:
+      - id: agent-api
+        domains: [agent.example]
+        backends: [127.0.0.1:28081]
+  semantic_parsers:
+    enabled: true
+    # 可选身份授权。开启后此 App 只允许显式绑定的语义路径，不再放行其他 HTTP 路径。
+    # device_uuid 必须与已登记、实际认证的设备一致；示例值不是密钥。
+    identity:
+      enabled: true
+      bindings:
+        - device_uuid: enrolled-user-device
+          app_id: agent-api
+          tenant_id: tenant-demo
+          subject_id: user-demo
+          subject_kind: user
+          allowed_peers: [assistant-demo]
+        - device_uuid: enrolled-agent-device
+          app_id: agent-api
+          tenant_id: tenant-demo
+          subject_id: agent-demo
+          subject_kind: agent
+          allowed_peers: [assistant-demo]
+    # 列表中的绑定即启用；移除某项可停用该项，全局 false 可关闭本组解析。
+    parsers:
+      - name: user-agent-input
+        kind: user_agent_json
+        app_id: agent-api
+        path_prefix: /chat
+        direction: request
+        profile: default
+        max_body_bytes: 262144
+      - name: user-agent-output
+        kind: user_agent_json
+        app_id: agent-api
+        path_prefix: /chat
+        direction: response
+        profile: default
+        max_body_bytes: 262144
+      - name: collaboration-input
+        kind: agent_agent_json
+        app_id: agent-api
+        path_prefix: /collaboration
+        direction: request
+        profile: default
+        max_body_bytes: 262144
+    # 可选追加策略：将某个 parser 的 profile 改为 research-dialogue 后才使用。
+    # 默认基础检查始终保留；本策略进一步要求 task_id 并收紧内容预算。
+    profiles:
+      - name: research-dialogue
+        timeout_ms: 100
+        filters:
+          - name: required-claims
+            args:
+              fields: [task_id]
+          - name: message-policy
+            args:
+              max_content_bytes: 8192

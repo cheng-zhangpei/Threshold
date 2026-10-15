@@ -2,13 +2,15 @@ package security
 
 import (
 	"Threshold/server/security/upstream"
+	"context"
 	"fmt"
 	"time"
 )
 
 type GenericAdapter struct {
-	router *upstream.Router
-	sender *Sender
+	router   *upstream.Router
+	sender   *Sender
+	executor *EffectExecutor
 }
 
 func NewGenericAdapter(router *upstream.Router, pools *upstream.PoolManager) *GenericAdapter {
@@ -17,6 +19,12 @@ func NewGenericAdapter(router *upstream.Router, pools *upstream.PoolManager) *Ge
 
 func (a *GenericAdapter) withSender(sender *Sender) *GenericAdapter {
 	a.sender = sender
+	return a
+}
+
+// withExecutor 使不透明转发复用公共效果边界，但不伪造尚未解析的业务操作。
+func (a *GenericAdapter) withExecutor(executor *EffectExecutor) *GenericAdapter {
+	a.executor = executor
 	return a
 }
 
@@ -39,8 +47,14 @@ func (a *GenericAdapter) Handle(req *ForwardRequest) *ForwardResponse {
 	if err != nil {
 		return &ForwardResponse{Err: fmt.Errorf("resolve target: %w", err)}
 	}
+	// Generic 无法确定路径与业务边界；受保护 App 不能通过换成未知协议跳过检查。
+	if a.executor != nil && a.executor.semantics.RequiresApp(app.ID) {
+		return &ForwardResponse{Err: fmt.Errorf("semantic parser requires complete messages for app %q", app.ID)}
+	}
 
-	response, err := a.sender.RoundTripOpaque(app.ID, req.RawPayload, 10*time.Second)
+	response, err := a.executor.Execute(context.Background(), nil, func() ([]byte, error) {
+		return a.sender.RoundTripOpaque(app.ID, req.RawPayload, 10*time.Second)
+	})
 	if err != nil {
 		return &ForwardResponse{Err: err}
 	}

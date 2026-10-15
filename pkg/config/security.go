@@ -6,6 +6,7 @@ import (
 	"Threshold/server/security/filter"
 	"Threshold/server/security/identity"
 	"Threshold/server/security/runtimeplugin"
+	"Threshold/server/security/semantic"
 	"Threshold/server/security/sidecar"
 	"Threshold/server/security/upstream"
 	"fmt"
@@ -22,6 +23,7 @@ type SecurityRuntimeConfig struct {
 	FieldFilter     []FieldFilterConfig        `yaml:"field_filter"`
 	Sidecars        sidecar.Config             `yaml:"sidecar_pipeline"`
 	RuntimePlugins  runtimeplugin.Config       `yaml:"runtime_plugins"`
+	SemanticParsers semantic.Config            `yaml:"semantic_parsers"`
 }
 
 const (
@@ -90,8 +92,9 @@ func (c *SecurityRuntimeConfig) ToSecurityRuntimeConfig() security.RuntimeConfig
 		Filter: &filter.FilterConfig{
 			Apps: c.toFilterApps(),
 		},
-		Sidecars:       &c.Sidecars,
-		RuntimePlugins: &c.RuntimePlugins,
+		Sidecars:        &c.Sidecars,
+		RuntimePlugins:  &c.RuntimePlugins,
+		SemanticParsers: &c.SemanticParsers,
 	}
 }
 

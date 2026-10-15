@@ -1,6 +1,9 @@
 package security
 
-import "strings"
+import (
+	"Threshold/server/security/semantic"
+	"strings"
+)
 
 // OperationStatus is transport-neutral. gRPC and the framed TCP listener map
 // it to their own wire status without reimplementing Runtime error semantics.
@@ -16,9 +19,10 @@ const (
 // business path. Payload is populated only after the selected Adapter has
 // completed its backend effect and response filtering.
 type OperationResult struct {
-	Status  OperationStatus
-	Payload []byte
-	Err     error
+	Status         OperationStatus
+	Payload        []byte
+	Err            error
+	SemanticEvents []semantic.Event
 }
 
 // OperationExecutor owns the common post-admission path used by Mode2 gRPC
@@ -49,7 +53,7 @@ func (e *OperationExecutor) Execute(req *ForwardRequest) OperationResult {
 		}
 		return OperationResult{Status: status, Err: response.Err}
 	}
-	return OperationResult{Status: OperationOK, Payload: response.Payload}
+	return OperationResult{Status: OperationOK, Payload: response.Payload, SemanticEvents: response.SemanticEvents}
 }
 
 // IsPolicyDeny centralizes the compatibility classification for existing
@@ -63,7 +67,8 @@ func IsPolicyDeny(err error) bool {
 	return strings.Contains(message, "cross-app denied") ||
 		strings.Contains(message, "route:") ||
 		strings.Contains(message, "resolve target:") ||
-		strings.Contains(message, "runtime plugin")
+		strings.Contains(message, "runtime plugin") ||
+		strings.Contains(message, "semantic parser") || strings.Contains(message, "semantic framework")
 }
 
 type errRuntimeUnavailable struct{}

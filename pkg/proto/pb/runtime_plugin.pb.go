@@ -510,6 +510,8 @@ type PluginOperation struct {
 	Path           string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`
 	ParametersJson string                 `protobuf:"bytes,5,opt,name=parameters_json,json=parametersJson,proto3" json:"parameters_json,omitempty"`
 	BodyJson       string                 `protobuf:"bytes,6,opt,name=body_json,json=bodyJson,proto3" json:"body_json,omitempty"`
+	// 解析器还原的事实；claimed_* 全部是消息声明，不是认证主体或授权。
+	SemanticEvents []*PluginSemanticEvent `protobuf:"bytes,7,rep,name=semantic_events,json=semanticEvents,proto3" json:"semantic_events,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -586,6 +588,223 @@ func (x *PluginOperation) GetBodyJson() string {
 	return ""
 }
 
+func (x *PluginOperation) GetSemanticEvents() []*PluginSemanticEvent {
+	if x != nil {
+		return x.SemanticEvents
+	}
+	return nil
+}
+
+// 可信设备身份仍来自 PluginRequestContext；不要把正文角色解释为授权。
+type PluginSemanticEvent struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ParserName       string                 `protobuf:"bytes,1,opt,name=parser_name,json=parserName,proto3" json:"parser_name,omitempty"`
+	ParserKind       string                 `protobuf:"bytes,2,opt,name=parser_kind,json=parserKind,proto3" json:"parser_kind,omitempty"`
+	Direction        string                 `protobuf:"bytes,3,opt,name=direction,proto3" json:"direction,omitempty"`
+	MessageIndex     int32                  `protobuf:"varint,4,opt,name=message_index,json=messageIndex,proto3" json:"message_index,omitempty"`
+	Content          string                 `protobuf:"bytes,5,opt,name=content,proto3" json:"content,omitempty"`
+	ClaimedAgentId   string                 `protobuf:"bytes,6,opt,name=claimed_agent_id,json=claimedAgentId,proto3" json:"claimed_agent_id,omitempty"`
+	ClaimedMessageId string                 `protobuf:"bytes,7,opt,name=claimed_message_id,json=claimedMessageId,proto3" json:"claimed_message_id,omitempty"`
+	ClaimedTaskId    string                 `protobuf:"bytes,8,opt,name=claimed_task_id,json=claimedTaskId,proto3" json:"claimed_task_id,omitempty"`
+	ClaimedSender    string                 `protobuf:"bytes,9,opt,name=claimed_sender,json=claimedSender,proto3" json:"claimed_sender,omitempty"`
+	ClaimedRecipient string                 `protobuf:"bytes,10,opt,name=claimed_recipient,json=claimedRecipient,proto3" json:"claimed_recipient,omitempty"`
+	ClaimedRole      string                 `protobuf:"bytes,11,opt,name=claimed_role,json=claimedRole,proto3" json:"claimed_role,omitempty"`
+	ClaimedKind      string                 `protobuf:"bytes,12,opt,name=claimed_kind,json=claimedKind,proto3" json:"claimed_kind,omitempty"`
+	// 管理员配置背书的调用者/获准对端，不是消息声明，也不是端到端身份签名。
+	BoundIdentity *PluginBoundIdentity `protobuf:"bytes,13,opt,name=bound_identity,json=boundIdentity,proto3" json:"bound_identity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginSemanticEvent) Reset() {
+	*x = PluginSemanticEvent{}
+	mi := &file_runtime_plugin_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginSemanticEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginSemanticEvent) ProtoMessage() {}
+
+func (x *PluginSemanticEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_runtime_plugin_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginSemanticEvent.ProtoReflect.Descriptor instead.
+func (*PluginSemanticEvent) Descriptor() ([]byte, []int) {
+	return file_runtime_plugin_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *PluginSemanticEvent) GetParserName() string {
+	if x != nil {
+		return x.ParserName
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetParserKind() string {
+	if x != nil {
+		return x.ParserKind
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetDirection() string {
+	if x != nil {
+		return x.Direction
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetMessageIndex() int32 {
+	if x != nil {
+		return x.MessageIndex
+	}
+	return 0
+}
+
+func (x *PluginSemanticEvent) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetClaimedAgentId() string {
+	if x != nil {
+		return x.ClaimedAgentId
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetClaimedMessageId() string {
+	if x != nil {
+		return x.ClaimedMessageId
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetClaimedTaskId() string {
+	if x != nil {
+		return x.ClaimedTaskId
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetClaimedSender() string {
+	if x != nil {
+		return x.ClaimedSender
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetClaimedRecipient() string {
+	if x != nil {
+		return x.ClaimedRecipient
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetClaimedRole() string {
+	if x != nil {
+		return x.ClaimedRole
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetClaimedKind() string {
+	if x != nil {
+		return x.ClaimedKind
+	}
+	return ""
+}
+
+func (x *PluginSemanticEvent) GetBoundIdentity() *PluginBoundIdentity {
+	if x != nil {
+		return x.BoundIdentity
+	}
+	return nil
+}
+
+type PluginBoundIdentity struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	SubjectId     string                 `protobuf:"bytes,2,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
+	SubjectKind   string                 `protobuf:"bytes,3,opt,name=subject_kind,json=subjectKind,proto3" json:"subject_kind,omitempty"`
+	PeerId        string                 `protobuf:"bytes,4,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginBoundIdentity) Reset() {
+	*x = PluginBoundIdentity{}
+	mi := &file_runtime_plugin_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginBoundIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginBoundIdentity) ProtoMessage() {}
+
+func (x *PluginBoundIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_runtime_plugin_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginBoundIdentity.ProtoReflect.Descriptor instead.
+func (*PluginBoundIdentity) Descriptor() ([]byte, []int) {
+	return file_runtime_plugin_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PluginBoundIdentity) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *PluginBoundIdentity) GetSubjectId() string {
+	if x != nil {
+		return x.SubjectId
+	}
+	return ""
+}
+
+func (x *PluginBoundIdentity) GetSubjectKind() string {
+	if x != nil {
+		return x.SubjectKind
+	}
+	return ""
+}
+
+func (x *PluginBoundIdentity) GetPeerId() string {
+	if x != nil {
+		return x.PeerId
+	}
+	return ""
+}
+
 type PluginDecisionRequest struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	InstanceId         string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
@@ -598,7 +817,7 @@ type PluginDecisionRequest struct {
 
 func (x *PluginDecisionRequest) Reset() {
 	*x = PluginDecisionRequest{}
-	mi := &file_runtime_plugin_proto_msgTypes[8]
+	mi := &file_runtime_plugin_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -610,7 +829,7 @@ func (x *PluginDecisionRequest) String() string {
 func (*PluginDecisionRequest) ProtoMessage() {}
 
 func (x *PluginDecisionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_runtime_plugin_proto_msgTypes[8]
+	mi := &file_runtime_plugin_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -623,7 +842,7 @@ func (x *PluginDecisionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginDecisionRequest.ProtoReflect.Descriptor instead.
 func (*PluginDecisionRequest) Descriptor() ([]byte, []int) {
-	return file_runtime_plugin_proto_rawDescGZIP(), []int{8}
+	return file_runtime_plugin_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PluginDecisionRequest) GetInstanceId() string {
@@ -667,7 +886,7 @@ type PluginDecisionReply struct {
 
 func (x *PluginDecisionReply) Reset() {
 	*x = PluginDecisionReply{}
-	mi := &file_runtime_plugin_proto_msgTypes[9]
+	mi := &file_runtime_plugin_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -679,7 +898,7 @@ func (x *PluginDecisionReply) String() string {
 func (*PluginDecisionReply) ProtoMessage() {}
 
 func (x *PluginDecisionReply) ProtoReflect() protoreflect.Message {
-	mi := &file_runtime_plugin_proto_msgTypes[9]
+	mi := &file_runtime_plugin_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -692,7 +911,7 @@ func (x *PluginDecisionReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginDecisionReply.ProtoReflect.Descriptor instead.
 func (*PluginDecisionReply) Descriptor() ([]byte, []int) {
-	return file_runtime_plugin_proto_rawDescGZIP(), []int{9}
+	return file_runtime_plugin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PluginDecisionReply) GetDecision() PluginDecision {
@@ -742,7 +961,7 @@ type PluginFinalizeRequest struct {
 
 func (x *PluginFinalizeRequest) Reset() {
 	*x = PluginFinalizeRequest{}
-	mi := &file_runtime_plugin_proto_msgTypes[10]
+	mi := &file_runtime_plugin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -754,7 +973,7 @@ func (x *PluginFinalizeRequest) String() string {
 func (*PluginFinalizeRequest) ProtoMessage() {}
 
 func (x *PluginFinalizeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_runtime_plugin_proto_msgTypes[10]
+	mi := &file_runtime_plugin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -767,7 +986,7 @@ func (x *PluginFinalizeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginFinalizeRequest.ProtoReflect.Descriptor instead.
 func (*PluginFinalizeRequest) Descriptor() ([]byte, []int) {
-	return file_runtime_plugin_proto_rawDescGZIP(), []int{10}
+	return file_runtime_plugin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PluginFinalizeRequest) GetInstanceId() string {
@@ -809,7 +1028,7 @@ type PluginFinalizeReply struct {
 
 func (x *PluginFinalizeReply) Reset() {
 	*x = PluginFinalizeReply{}
-	mi := &file_runtime_plugin_proto_msgTypes[11]
+	mi := &file_runtime_plugin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -821,7 +1040,7 @@ func (x *PluginFinalizeReply) String() string {
 func (*PluginFinalizeReply) ProtoMessage() {}
 
 func (x *PluginFinalizeReply) ProtoReflect() protoreflect.Message {
-	mi := &file_runtime_plugin_proto_msgTypes[11]
+	mi := &file_runtime_plugin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -834,7 +1053,7 @@ func (x *PluginFinalizeReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginFinalizeReply.ProtoReflect.Descriptor instead.
 func (*PluginFinalizeReply) Descriptor() ([]byte, []int) {
-	return file_runtime_plugin_proto_rawDescGZIP(), []int{11}
+	return file_runtime_plugin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *PluginFinalizeReply) GetSuccess() bool {
@@ -899,14 +1118,38 @@ const file_runtime_plugin_proto_rawDesc = "" +
 	"deviceUuid\x12\x15\n" +
 	"\x06app_id\x18\x04 \x01(\tR\x05appId\x12\x16\n" +
 	"\x06target\x18\x05 \x01(\tR\x06target\x12\x1a\n" +
-	"\bprotocol\x18\x06 \x01(\tR\bprotocol\"\xb5\x01\n" +
+	"\bprotocol\x18\x06 \x01(\tR\bprotocol\"\x90\x02\n" +
 	"\x0fPluginOperation\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12\x12\n" +
 	"\x04path\x18\x04 \x01(\tR\x04path\x12'\n" +
 	"\x0fparameters_json\x18\x05 \x01(\tR\x0eparametersJson\x12\x1b\n" +
-	"\tbody_json\x18\x06 \x01(\tR\bbodyJson\"\x82\x02\n" +
+	"\tbody_json\x18\x06 \x01(\tR\bbodyJson\x12Y\n" +
+	"\x0fsemantic_events\x18\a \x03(\v20.threshold.runtime.plugin.v1.PluginSemanticEventR\x0esemanticEvents\"\xa7\x04\n" +
+	"\x13PluginSemanticEvent\x12\x1f\n" +
+	"\vparser_name\x18\x01 \x01(\tR\n" +
+	"parserName\x12\x1f\n" +
+	"\vparser_kind\x18\x02 \x01(\tR\n" +
+	"parserKind\x12\x1c\n" +
+	"\tdirection\x18\x03 \x01(\tR\tdirection\x12#\n" +
+	"\rmessage_index\x18\x04 \x01(\x05R\fmessageIndex\x12\x18\n" +
+	"\acontent\x18\x05 \x01(\tR\acontent\x12(\n" +
+	"\x10claimed_agent_id\x18\x06 \x01(\tR\x0eclaimedAgentId\x12,\n" +
+	"\x12claimed_message_id\x18\a \x01(\tR\x10claimedMessageId\x12&\n" +
+	"\x0fclaimed_task_id\x18\b \x01(\tR\rclaimedTaskId\x12%\n" +
+	"\x0eclaimed_sender\x18\t \x01(\tR\rclaimedSender\x12+\n" +
+	"\x11claimed_recipient\x18\n" +
+	" \x01(\tR\x10claimedRecipient\x12!\n" +
+	"\fclaimed_role\x18\v \x01(\tR\vclaimedRole\x12!\n" +
+	"\fclaimed_kind\x18\f \x01(\tR\vclaimedKind\x12W\n" +
+	"\x0ebound_identity\x18\r \x01(\v20.threshold.runtime.plugin.v1.PluginBoundIdentityR\rboundIdentity\"\x8d\x01\n" +
+	"\x13PluginBoundIdentity\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
+	"\n" +
+	"subject_id\x18\x02 \x01(\tR\tsubjectId\x12!\n" +
+	"\fsubject_kind\x18\x03 \x01(\tR\vsubjectKind\x12\x17\n" +
+	"\apeer_id\x18\x04 \x01(\tR\x06peerId\"\x82\x02\n" +
 	"\x15PluginDecisionRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12/\n" +
@@ -958,7 +1201,7 @@ func file_runtime_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_runtime_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_runtime_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_runtime_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_runtime_plugin_proto_goTypes = []any{
 	(PluginDecision)(0),            // 0: threshold.runtime.plugin.v1.PluginDecision
 	(*PluginInfoRequest)(nil),      // 1: threshold.runtime.plugin.v1.PluginInfoRequest
@@ -969,34 +1212,38 @@ var file_runtime_plugin_proto_goTypes = []any{
 	(*PluginStatusReply)(nil),      // 6: threshold.runtime.plugin.v1.PluginStatusReply
 	(*PluginRequestContext)(nil),   // 7: threshold.runtime.plugin.v1.PluginRequestContext
 	(*PluginOperation)(nil),        // 8: threshold.runtime.plugin.v1.PluginOperation
-	(*PluginDecisionRequest)(nil),  // 9: threshold.runtime.plugin.v1.PluginDecisionRequest
-	(*PluginDecisionReply)(nil),    // 10: threshold.runtime.plugin.v1.PluginDecisionReply
-	(*PluginFinalizeRequest)(nil),  // 11: threshold.runtime.plugin.v1.PluginFinalizeRequest
-	(*PluginFinalizeReply)(nil),    // 12: threshold.runtime.plugin.v1.PluginFinalizeReply
-	nil,                            // 13: threshold.runtime.plugin.v1.PluginDecisionReply.MetadataEntry
+	(*PluginSemanticEvent)(nil),    // 9: threshold.runtime.plugin.v1.PluginSemanticEvent
+	(*PluginBoundIdentity)(nil),    // 10: threshold.runtime.plugin.v1.PluginBoundIdentity
+	(*PluginDecisionRequest)(nil),  // 11: threshold.runtime.plugin.v1.PluginDecisionRequest
+	(*PluginDecisionReply)(nil),    // 12: threshold.runtime.plugin.v1.PluginDecisionReply
+	(*PluginFinalizeRequest)(nil),  // 13: threshold.runtime.plugin.v1.PluginFinalizeRequest
+	(*PluginFinalizeReply)(nil),    // 14: threshold.runtime.plugin.v1.PluginFinalizeReply
+	nil,                            // 15: threshold.runtime.plugin.v1.PluginDecisionReply.MetadataEntry
 }
 var file_runtime_plugin_proto_depIdxs = []int32{
-	7,  // 0: threshold.runtime.plugin.v1.PluginDecisionRequest.context:type_name -> threshold.runtime.plugin.v1.PluginRequestContext
-	8,  // 1: threshold.runtime.plugin.v1.PluginDecisionRequest.operation:type_name -> threshold.runtime.plugin.v1.PluginOperation
-	0,  // 2: threshold.runtime.plugin.v1.PluginDecisionReply.decision:type_name -> threshold.runtime.plugin.v1.PluginDecision
-	13, // 3: threshold.runtime.plugin.v1.PluginDecisionReply.metadata:type_name -> threshold.runtime.plugin.v1.PluginDecisionReply.MetadataEntry
-	1,  // 4: threshold.runtime.plugin.v1.RuntimePlugin.GetInfo:input_type -> threshold.runtime.plugin.v1.PluginInfoRequest
-	3,  // 5: threshold.runtime.plugin.v1.RuntimePlugin.Configure:input_type -> threshold.runtime.plugin.v1.PluginConfigureRequest
-	5,  // 6: threshold.runtime.plugin.v1.RuntimePlugin.GetStatus:input_type -> threshold.runtime.plugin.v1.PluginStatusRequest
-	9,  // 7: threshold.runtime.plugin.v1.RuntimePlugin.Decide:input_type -> threshold.runtime.plugin.v1.PluginDecisionRequest
-	11, // 8: threshold.runtime.plugin.v1.RuntimePlugin.Commit:input_type -> threshold.runtime.plugin.v1.PluginFinalizeRequest
-	11, // 9: threshold.runtime.plugin.v1.RuntimePlugin.Abort:input_type -> threshold.runtime.plugin.v1.PluginFinalizeRequest
-	2,  // 10: threshold.runtime.plugin.v1.RuntimePlugin.GetInfo:output_type -> threshold.runtime.plugin.v1.PluginInfoReply
-	4,  // 11: threshold.runtime.plugin.v1.RuntimePlugin.Configure:output_type -> threshold.runtime.plugin.v1.PluginConfigureReply
-	6,  // 12: threshold.runtime.plugin.v1.RuntimePlugin.GetStatus:output_type -> threshold.runtime.plugin.v1.PluginStatusReply
-	10, // 13: threshold.runtime.plugin.v1.RuntimePlugin.Decide:output_type -> threshold.runtime.plugin.v1.PluginDecisionReply
-	12, // 14: threshold.runtime.plugin.v1.RuntimePlugin.Commit:output_type -> threshold.runtime.plugin.v1.PluginFinalizeReply
-	12, // 15: threshold.runtime.plugin.v1.RuntimePlugin.Abort:output_type -> threshold.runtime.plugin.v1.PluginFinalizeReply
-	10, // [10:16] is the sub-list for method output_type
-	4,  // [4:10] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	9,  // 0: threshold.runtime.plugin.v1.PluginOperation.semantic_events:type_name -> threshold.runtime.plugin.v1.PluginSemanticEvent
+	10, // 1: threshold.runtime.plugin.v1.PluginSemanticEvent.bound_identity:type_name -> threshold.runtime.plugin.v1.PluginBoundIdentity
+	7,  // 2: threshold.runtime.plugin.v1.PluginDecisionRequest.context:type_name -> threshold.runtime.plugin.v1.PluginRequestContext
+	8,  // 3: threshold.runtime.plugin.v1.PluginDecisionRequest.operation:type_name -> threshold.runtime.plugin.v1.PluginOperation
+	0,  // 4: threshold.runtime.plugin.v1.PluginDecisionReply.decision:type_name -> threshold.runtime.plugin.v1.PluginDecision
+	15, // 5: threshold.runtime.plugin.v1.PluginDecisionReply.metadata:type_name -> threshold.runtime.plugin.v1.PluginDecisionReply.MetadataEntry
+	1,  // 6: threshold.runtime.plugin.v1.RuntimePlugin.GetInfo:input_type -> threshold.runtime.plugin.v1.PluginInfoRequest
+	3,  // 7: threshold.runtime.plugin.v1.RuntimePlugin.Configure:input_type -> threshold.runtime.plugin.v1.PluginConfigureRequest
+	5,  // 8: threshold.runtime.plugin.v1.RuntimePlugin.GetStatus:input_type -> threshold.runtime.plugin.v1.PluginStatusRequest
+	11, // 9: threshold.runtime.plugin.v1.RuntimePlugin.Decide:input_type -> threshold.runtime.plugin.v1.PluginDecisionRequest
+	13, // 10: threshold.runtime.plugin.v1.RuntimePlugin.Commit:input_type -> threshold.runtime.plugin.v1.PluginFinalizeRequest
+	13, // 11: threshold.runtime.plugin.v1.RuntimePlugin.Abort:input_type -> threshold.runtime.plugin.v1.PluginFinalizeRequest
+	2,  // 12: threshold.runtime.plugin.v1.RuntimePlugin.GetInfo:output_type -> threshold.runtime.plugin.v1.PluginInfoReply
+	4,  // 13: threshold.runtime.plugin.v1.RuntimePlugin.Configure:output_type -> threshold.runtime.plugin.v1.PluginConfigureReply
+	6,  // 14: threshold.runtime.plugin.v1.RuntimePlugin.GetStatus:output_type -> threshold.runtime.plugin.v1.PluginStatusReply
+	12, // 15: threshold.runtime.plugin.v1.RuntimePlugin.Decide:output_type -> threshold.runtime.plugin.v1.PluginDecisionReply
+	14, // 16: threshold.runtime.plugin.v1.RuntimePlugin.Commit:output_type -> threshold.runtime.plugin.v1.PluginFinalizeReply
+	14, // 17: threshold.runtime.plugin.v1.RuntimePlugin.Abort:output_type -> threshold.runtime.plugin.v1.PluginFinalizeReply
+	12, // [12:18] is the sub-list for method output_type
+	6,  // [6:12] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_runtime_plugin_proto_init() }
@@ -1010,7 +1257,7 @@ func file_runtime_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_runtime_plugin_proto_rawDesc), len(file_runtime_plugin_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
