@@ -104,6 +104,62 @@ func TestBootstrapIdentityAndPreservation(t *testing.T) {
 	}
 }
 
+// Operator 只派生节点/证书/存储身份，不能吞掉公共配置中的 Agent 插件策略。
+// 已运行集群的策略更新仍走网关控制面；这里不声称修改 ConfigMap 会自动热加载。
+func TestBootstrapPreservesAgentPluginPolicies(t *testing.T) {
+	cr, source := testCluster(), bootstrapInput()
+	source.Data["server.yaml"] = strings.Replace(source.Data["server.yaml"], "security_runtime:\n  enabled: true\n", `security_runtime:
+  enabled: true
+  semantic_parsers:
+    enabled: true
+    identity:
+      enabled: true
+      bindings:
+        - device_uuid: device-a
+          app_id: demo
+          tenant_id: tenant-a
+          subject_id: agent-a
+          subject_kind: agent
+          allowed_peers: [tools]
+          allowed_actions: ['tools/call:search']
+    parsers:
+      - name: tools
+        kind: mcp_tools_json
+        app_id: demo
+        path_prefix: /mcp
+        peer_id: tools
+        direction: request
+        profile: guard
+      - name: tools-output
+        kind: mcp_tools_json
+        app_id: demo
+        path_prefix: /mcp
+        peer_id: tools
+        direction: response
+        profile: guard
+    profiles:
+      - name: guard
+        filters:
+          - name: content-patterns
+            args:
+              deny_patterns: ['do-not-forward']
+`, 1)
+	_, cm := generated(t, cr, source)
+	original, err := parseBootstrap(source.Data["server.yaml"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		node, err := parseBootstrap(cm.Data[fmt.Sprintf("threshold-%d.yaml", i)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(node["security_runtime"], original["security_runtime"]) {
+			t.Fatal("Agent policy changed while generating node configuration")
+		}
+	}
+}
+
 func TestBootstrapRejectsAmbiguousInputs(t *testing.T) {
 	cases := map[string]string{"duplicate": "x: 1\nx: 2\n", "multiple": "{}\n---\n{}\n", "scalar": "hello\n", "wrong-section": "grpc: false\n", "disabled-runtime": "security_runtime:\n  enabled: false\n", "disabled-router": "router:\n  enabled: false\n", "disabled-ingress": "direct_connect:\n  enabled: false\n", "oversize": strings.Repeat(" ", maxBootstrapBytes+1)}
 	for name, base := range cases {

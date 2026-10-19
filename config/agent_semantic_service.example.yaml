@@ -1,0 +1,29 @@
+# 合并到现有 server.yaml；保留原 upstream、identity、parsers 和基础 Policy。
+# 对选中的每个 parser 配置 semantic_profile: research-clean 即可。
+security_runtime:
+  semantic_parsers:
+    external_plugins:
+      enabled: true
+      fail_closed: true
+      plugins:
+        # 本机研发可显式明文；跨 Pod 必须配置 transport: tls 及 CA/服务端名称。
+        - name: baseline
+          endpoint: 127.0.0.1:50061
+          transport: insecure
+          timeout_ms: 3000
+          max_concurrency: 32
+          config_json: {}
+        - name: research-rules
+          endpoint: 127.0.0.1:50061
+          transport: insecure
+          timeout_ms: 3000
+          max_concurrency: 32
+          config_json:
+            redact_patterns: ['INTERNAL-RESEARCH-MARKER']
+            deny_patterns: ['EXECUTE-FORBIDDEN-ACTION']
+      profiles:
+        - name: research-clean
+          timeout_ms: 15000
+          analyze: [baseline, research-rules]
+          transform: [baseline, research-rules]
+          validate: [baseline, research-rules]

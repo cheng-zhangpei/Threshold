@@ -1,0 +1,8 @@
+# 离线备用入口，构建上下文只包含本轮静态二进制与系统公开 CA。
+FROM scratch
+COPY semantic-plugin /usr/local/bin/semantic-plugin
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+USER 10001:10001
+EXPOSE 50061
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/semantic-plugin"]

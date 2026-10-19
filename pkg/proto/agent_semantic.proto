@@ -1,0 +1,55 @@
+syntax = "proto3";
+package threshold.agent.semantic.v1;
+option go_package = "Threshold/pkg/proto/pb";
+
+// 语义插件是独立微服务；身份、认证、路由与实际副作用始终由主 Agent 掌握。
+service AgentSemanticPlugin {
+  rpc GetInfo(SemanticInfoRequest) returns (SemanticInfoReply);
+  rpc Analyze(SemanticRequest) returns (SemanticAnalyzeReply);
+  rpc Transform(SemanticRequest) returns (SemanticTransformReply);
+  rpc Validate(SemanticRequest) returns (SemanticValidateReply);
+}
+// 握手也验证当前代际算法配置，防止不合法算法配置被激活。
+message SemanticInfoRequest { bytes config_json = 1; }
+message SemanticInfoReply {
+  string name = 1;
+  string version = 2;
+  string api_version = 3;
+  repeated string capabilities = 4;
+  bool ready = 5;
+}
+// 可信只读上下文，不属于可变文档，插件不得通过回复覆盖这些事实。
+message SemanticContext {
+  string request_id = 1;
+  string app_id = 2;
+  string device_id = 3;
+  string path = 4;
+  string direction = 5;
+  string protocol = 6;
+}
+message SemanticFinding {
+  string plugin = 1;
+  string code = 2;
+  string severity = 3;
+  string message_id = 4;
+  // 描述不得包含用户原文或秘密；主 Agent 不将其写入日志。
+  string description = 5;
+}
+message SemanticRequest {
+  SemanticContext context = 1;
+  // UTF-8 JSON: {"messages":[{"id":"/messages/0/content","text":"..."}]}
+  // id、顺序、数量不可变；仅 text 可修改，主 Agent 在每个转换后校验。
+  bytes document_json = 2;
+  // 每次 RPC 携带不可变算法配置，避免热更新 Configure 覆盖旧代际。
+  bytes config_json = 3;
+  repeated SemanticFinding findings = 4;
+}
+message SemanticAnalyzeReply { repeated SemanticFinding findings = 1; }
+message SemanticTransformReply {
+ bytes document_json = 1;
+ repeated SemanticFinding findings = 2;
+}
+message SemanticValidateReply {
+  bool valid = 1;
+  repeated SemanticFinding findings = 2;
+}

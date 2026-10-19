@@ -13,6 +13,8 @@ func DefaultRegistry() *Registry {
 	r := NewRegistry()
 	_ = r.Register("message-policy", newMessagePolicy)
 	_ = r.Register("required-claims", newRequiredClaims)
+	_ = r.Register("action-policy", newActionPolicy)
+	_ = r.Register("content-patterns", newContentPatterns)
 	return r
 }
 

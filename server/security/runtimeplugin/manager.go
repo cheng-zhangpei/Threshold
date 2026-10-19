@@ -220,6 +220,10 @@ func pluginSemanticEvents(events []semantic.Event) []*pb.PluginSemanticEvent {
 	var result []*pb.PluginSemanticEvent
 	for _, event := range events {
 		var bound *pb.PluginBoundIdentity
+		var operation *pb.PluginProtocolOperation
+		if value := event.Operation; value != nil {
+			operation = &pb.PluginProtocolOperation{Protocol: value.Protocol, Version: value.Version, RpcId: value.RPCID, Method: value.Method, Action: value.Action, ArgumentsJson: value.ArgumentsJSON, ContextId: value.ContextID, ConfiguredPeer: value.ConfiguredPeer, ResultKind: value.ResultKind}
+		}
 		if identity := event.Identity; identity != nil {
 			bound = &pb.PluginBoundIdentity{TenantId: identity.TenantID, SubjectId: identity.SubjectID, SubjectKind: identity.SubjectKind, PeerId: identity.PeerID}
 		}
@@ -229,7 +233,8 @@ func pluginSemanticEvents(events []semantic.Event) []*pb.PluginSemanticEvent {
 			ClaimedAgentId: event.Claims.AgentID, ClaimedMessageId: event.Claims.MessageID,
 			ClaimedTaskId: event.Claims.TaskID, ClaimedSender: event.Claims.Sender,
 			ClaimedRecipient: event.Claims.Recipient, ClaimedRole: event.Claims.Role, ClaimedKind: event.Claims.Kind,
-			BoundIdentity: bound,
+			BoundIdentity:     bound,
+			ProtocolOperation: operation,
 		})
 	}
 	return result

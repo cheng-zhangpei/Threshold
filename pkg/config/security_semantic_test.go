@@ -24,3 +24,20 @@ func TestSemanticFrameworkExampleConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAgentProtocolPluginExampleConfig(t *testing.T) {
+	raw, err := os.ReadFile("../../config/agent_protocol_plugins.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseServerConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.SecurityRuntime.SemanticParsers.Parsers) != 4 || len(cfg.SecurityRuntime.SemanticParsers.Profiles) != 2 {
+		t.Fatal("example lost protocol policies")
+	}
+	if err := security.ValidateRuntimeConfig(cfg.SecurityRuntime.ToSecurityRuntimeConfig()); err != nil {
+		t.Fatal(err)
+	}
+}

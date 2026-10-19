@@ -223,6 +223,11 @@ func buildRuntimeComponents(cfg RuntimeConfig) (*runtimeComponents, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runtime plugins: %w", err)
 	}
+	if err := semanticParsers.ActivateExternal(); err != nil {
+		_ = runtimePlugins.Close()
+		poolManager.Close()
+		return nil, err
+	}
 	tokenManager := authz.NewTokenManager(authzSecret(cfg.Authz))
 	sender := NewSender(poolManager)
 	// 各协议共用同一操作执行器，避免接入模式或 Adapter 各维护一套插件事务。
@@ -371,6 +376,7 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 	}
 	oldPoolManager := r.poolManager
 	oldRuntimePlugins := r.runtimePlugins
+	oldSemantics := r.semantics
 	r.cfg = merged
 	r.adapters = components.adapters
 	r.fallback = components.fallback
@@ -384,6 +390,7 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 	r.semantics = components.semantics
 	r.sender = components.sender
 	r.mu.Unlock()
+	_ = oldSemantics.Close()
 	if oldPoolManager != nil {
 		oldPoolManager.Close()
 	}
@@ -429,7 +436,9 @@ func (r *defaultRuntime) Close() error {
 	r.closed = true
 	poolManager := r.poolManager
 	runtimePlugins := r.runtimePlugins
+	semantics := r.semantics
 	r.mu.Unlock()
+	_ = semantics.Close()
 	if poolManager != nil {
 		poolManager.Close()
 	}

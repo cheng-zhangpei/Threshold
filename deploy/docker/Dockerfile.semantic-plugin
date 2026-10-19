@@ -1,0 +1,17 @@
+# 从仓库根目录构建；根 .dockerignore 的白名单排除密钥和运行数据。
+ARG GO_VERSION=1.25.10
+FROM golang:${GO_VERSION}-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY pkg/ ./pkg/
+COPY server/ ./server/
+RUN CGO_ENABLED=0 go build -trimpath -o /out/semantic-plugin ./cmd/semantic-plugin
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/semantic-plugin /usr/local/bin/semantic-plugin
+USER 10001:10001
+EXPOSE 50061
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/semantic-plugin"]

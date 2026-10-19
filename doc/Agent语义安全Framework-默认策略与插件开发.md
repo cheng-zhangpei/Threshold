@@ -1,8 +1,12 @@
 # Agent 语义安全 Framework：默认策略、配置及插件开发
 
+更新说明（2026-10-19）：本文保留基础断言式 Filter 的开发方法；现已另增进程外 Analyze/Transform/Validate 有序多插件链，支持真正内容清洗。外部算法接口、配置及 Review 入口见 [Agent语义插件平台-接口开发与配置指南](Agent语义插件平台-接口开发与配置指南.md)。文中“只实现 Filter、没有内容改写”指该基础层，不再代表整个 AgentAdapter 的能力。
+
 ## 1. 当前实现范围
 
-本轮在独立 AgentAdapter 后的公共执行链中加入可配置的 Filter Framework。入口仍为既有完整 HTTP 请求—响应，不增加 Mode2 专属或 Mode3 专属决策路径。当前两类解析器是本项目自定义的 user_agent_json、agent_agent_json，**不是 MCP、A2A 或任意模型 API 的标准实现**。MCP 的版本、传输和消息映射仍需后续单独落实，不能给现有 JSON 解析器改名就宣称兼容。
+本轮在独立 AgentAdapter 后的公共执行链中加入可配置的 Filter Framework。入口仍为既有完整 HTTP 请求—响应，不增加 Mode2 专属或 Mode3 专属决策路径。基础两类解析器 user_agent_json、agent_agent_json 是项目自定义契约，**不是 MCP、A2A 或任意模型 API 的标准实现**。
+
+2026-10-19 增补：已另行增加 `mcp_tools_json`、`a2a_text_json` 两个同步 JSON 安全子集，及 `action-policy`、`content-patterns` 组合检查。具体配置、版本及不兼容边界见《Agent协议插件与组合Policy-设计配置及验收.md》。它们不是给旧 JSON 契约改名，也不表示完整 MCP/A2A SDK 兼容。
 
 数据面使用 `Manager.Evaluate` 固定执行 Parse、Authorize、Check。解析器还原字段；Authorize 根据认证设备及管理员绑定建立主体和通信范围；Check 执行默认规则与追加规则。通过后才把事件交给已有 RuntimePlugin 并执行 Sender。响应配置了相应解析器时，也在向客户端释放正文前执行同样的检查，但无法回滚后端已经产生的效果。
 
@@ -17,7 +21,7 @@ default 是保留策略，不允许配置或同名开发插件替换。它与已
 - 认证设备和 App 组合必须有管理员绑定；用户/Agent 主体类型必须符合入口类型。
 - 获准通信对端来自配置，不相信正文自称身份；响应对端必须与本次请求一致。
 - 用户输入只接受 user 与不可信 assistant 历史，响应只接受 assistant；不会把历史当已验证事实。
-- Agent 间基础消息类别只接受 message、reply，暂不开放 delegate、工具执行等更强语义。
+- 自定义 Agent 间消息类别只接受 message、reply，暂不开放 delegate；独立 MCP 工具调用子集还必须通过精确动作白名单及配置的参数策略。
 - 单条 content 最多 16384 字节。这里不是总正文大小：总正文另受解析器预算约束，默认 256KiB，最多 128 条消息，每条还有解析层硬上限。
 - 身份安全模式拒绝两类固定封装之外的字段，包括消息内未建模的 tool_calls 等；不能让后端从额外字段执行网关没有检查的另一项操作。仅解析兼容模式仍允许未知扩展字段，不具备此保证。
 - 无法解析的 Generic/Stream 不能绕过保护；身份策略保护的 App 不放行未声明的 HTTP 路径。

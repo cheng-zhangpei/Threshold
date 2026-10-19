@@ -3,6 +3,7 @@
 package semantic
 
 import (
+	"Threshold/server/security/semanticpipeline"
 	"fmt"
 	"path"
 	"strings"
@@ -16,6 +17,8 @@ const (
 	Response            Direction = "response"
 	UserAgentJSON                 = "user_agent_json"
 	AgentAgentJSON                = "agent_agent_json"
+	MCPToolsJSON                  = "mcp_tools_json"
+	A2ATextJSON                   = "a2a_text_json"
 	DefaultMaxBodyBytes           = 256 << 10
 	MaxBodyBytes                  = 1 << 20
 	MaxMessages                   = 128
@@ -30,18 +33,24 @@ type Config struct {
 	Parsers  []Spec          `yaml:"parsers" json:"parsers"`
 	Identity *IdentityPolicy `yaml:"identity,omitempty" json:"identity,omitempty"`
 	Profiles []Profile       `yaml:"profiles,omitempty" json:"profiles,omitempty"`
+	// ExternalPlugins 选择进程外语义算法；发布配置不允许把算法代码加载进网关。
+	ExternalPlugins *semanticpipeline.Config `yaml:"external_plugins,omitempty" json:"external_plugins,omitempty"`
 }
 
 // Spec 将一个解析器绑定到应用、路径和单一方向。两个重叠绑定会在加载时拒绝。
 // PathPrefix 按路径段匹配；例如 /chat 匹配 /chat/turn，不匹配 /chatty。
 type Spec struct {
-	Name         string    `yaml:"name" json:"name"`
-	Kind         string    `yaml:"kind" json:"kind"`
-	AppID        string    `yaml:"app_id" json:"app_id"`
-	PathPrefix   string    `yaml:"path_prefix" json:"path_prefix"`
-	Direction    Direction `yaml:"direction" json:"direction"`
-	MaxBodyBytes int       `yaml:"max_body_bytes" json:"max_body_bytes"`
-	Profile      string    `yaml:"profile,omitempty" json:"profile,omitempty"`
+	Name            string    `yaml:"name" json:"name"`
+	Kind            string    `yaml:"kind" json:"kind"`
+	AppID           string    `yaml:"app_id" json:"app_id"`
+	PathPrefix      string    `yaml:"path_prefix" json:"path_prefix"`
+	Direction       Direction `yaml:"direction" json:"direction"`
+	MaxBodyBytes    int       `yaml:"max_body_bytes" json:"max_body_bytes"`
+	Profile         string    `yaml:"profile,omitempty" json:"profile,omitempty"`
+	SemanticProfile string    `yaml:"semantic_profile,omitempty" json:"semantic_profile,omitempty"`
+	// PeerID 来自管理员而不是正文，适配没有 sender/recipient 字段的标准协议。
+	PeerID            string `yaml:"peer_id,omitempty" json:"peer_id,omitempty"`
+	ResponseTimeoutMS int    `yaml:"response_timeout_ms,omitempty" json:"response_timeout_ms,omitempty"`
 }
 
 // Input 的 ConnID、DeviceUUID、AppID 必须由网关提供，不得从正文复制。
@@ -53,6 +62,8 @@ type Input struct {
 	Body       []byte
 	ConnID     string
 	DeviceUUID string
+	// Anchor 仅由统一执行器从本次已批准请求提取，正文不能设置。
+	Anchor *ExchangeAnchor
 }
 
 // Claims 全部来自不可信正文；Trusted 固定为 false，不因 role/system 等文本升级。
@@ -82,14 +93,19 @@ type Event struct {
 	Claims       Claims    `json:"claims"`
 	// Identity 只由管理员绑定及本地授权检查产生，绝不从 JSON 正文反序列化。
 	Identity *VerifiedIdentity `json:"identity,omitempty"`
+	// Operation 是协议还原的动作事实，不是许可。后端文本始终不可信。
+	Operation *ProtocolOperation `json:"operation,omitempty"`
 }
 
 // Manager 持有配置快照，构造后不修改，允许并发 Parse。
 type Manager struct {
-	enabled    bool
-	parsers    []Spec
-	identities map[identityKey]IdentityBinding
-	frameworks map[string]*Framework
+	enabled        bool
+	parsers        []Spec
+	identities     map[identityKey]IdentityBinding
+	frameworks     map[string]*Framework
+	protocols      map[string]ProtocolPlugin
+	externalConfig *semanticpipeline.Config
+	external       *semanticpipeline.Manager
 }
 
 // NewManager 验证启用配置并复制所有绑定。appIDs 是运行时已配置应用的 ID 集合。
@@ -101,9 +117,16 @@ func NewManager(cfg Config, appIDs []string) (*Manager, error) {
 // NewManagerWithRegistry 为内置开发者提供注册入口；运行时 YAML 只能选择已编译注册
 // 的方法，不能上传任意代码。Registry 构造阶段复制，发布后不再跟踪其变更。
 func NewManagerWithRegistry(cfg Config, appIDs []string, registry *Registry) (*Manager, error) {
-	m := &Manager{enabled: cfg.Enabled}
+	m := &Manager{enabled: cfg.Enabled, protocols: defaultProtocols()}
 	if !cfg.Enabled {
 		return m, nil
+	}
+	if cfg.ExternalPlugins != nil {
+		if err := semanticpipeline.ValidateConfig(*cfg.ExternalPlugins); err != nil {
+			return nil, err
+		}
+		cloned := semanticpipeline.CloneConfig(*cfg.ExternalPlugins)
+		m.externalConfig = &cloned
 	}
 	if len(cfg.Parsers) > maxParsers {
 		return nil, fmt.Errorf("semantic: too many parsers (maximum %d)", maxParsers)
@@ -114,6 +137,19 @@ func NewManagerWithRegistry(cfg Config, appIDs []string, registry *Registry) (*M
 	}
 	names := make(map[string]bool, len(cfg.Parsers))
 	for _, spec := range cfg.Parsers {
+		if spec.SemanticProfile != "" {
+			found := false
+			if m.externalConfig != nil && m.externalConfig.Enabled {
+				for _, p := range m.externalConfig.Profiles {
+					if p.Name == spec.SemanticProfile {
+						found = true
+					}
+				}
+			}
+			if !found || cfg.Identity == nil || !cfg.Identity.Enabled {
+				return nil, fmt.Errorf("semantic: semantic_profile requires configured external profile and identity")
+			}
+		}
 		if strings.TrimSpace(spec.Name) == "" || len(spec.Name) > maxIdentifierBytes {
 			return nil, fmt.Errorf("semantic: parser name must contain 1..%d bytes", maxIdentifierBytes)
 		}
@@ -121,8 +157,16 @@ func NewManagerWithRegistry(cfg Config, appIDs []string, registry *Registry) (*M
 			return nil, fmt.Errorf("semantic: duplicate parser name %q", spec.Name)
 		}
 		names[spec.Name] = true
-		if spec.Kind != UserAgentJSON && spec.Kind != AgentAgentJSON {
+		if spec.Kind != UserAgentJSON && spec.Kind != AgentAgentJSON && m.protocols[spec.Kind] == nil {
 			return nil, fmt.Errorf("semantic: parser %q has unknown kind %q", spec.Name, spec.Kind)
+		}
+		if plugin := m.protocols[spec.Kind]; plugin != nil {
+			if err := plugin.Validate(spec); err != nil {
+				return nil, err
+			}
+			if cfg.Identity == nil || !cfg.Identity.Enabled {
+				return nil, fmt.Errorf("semantic: protocol plugins require enabled identity")
+			}
 		}
 		if spec.AppID == "" || !apps[spec.AppID] {
 			return nil, fmt.Errorf("semantic: parser %q references unknown app %q", spec.Name, spec.AppID)
@@ -154,10 +198,55 @@ func NewManagerWithRegistry(cfg Config, appIDs []string, registry *Registry) (*M
 	if err := m.configureIdentity(cfg.Identity, apps); err != nil {
 		return nil, err
 	}
+	// 标准协议子集必须同时保护请求和响应，且必须指向同一配置对端。
+	// 禁止“只检查响应”或意外漏掉返回通道；旧 JSON 契约保持原有配置兼容。
+	for _, spec := range m.parsers {
+		if m.protocols[spec.Kind] == nil {
+			continue
+		}
+		paired := false
+		for _, other := range m.parsers {
+			if other.Kind == spec.Kind && other.AppID == spec.AppID && other.PathPrefix == spec.PathPrefix && other.PeerID == spec.PeerID && other.Direction != spec.Direction {
+				paired = true
+			}
+		}
+		if !paired {
+			return nil, fmt.Errorf("semantic: protocol plugin requires matching request/response peer scopes")
+		}
+	}
 	if err := m.configureFrameworks(cfg.Profiles, registry); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// ProtocolKind 仅查管理员配置，不读取正文，也不根据客户端声明自动选择协议。
+func (m *Manager) ProtocolKind(appID, path string) string {
+	if m == nil || !m.enabled {
+		return ""
+	}
+	for _, spec := range m.parsers {
+		if spec.AppID == appID && matchesPath(spec.PathPrefix, path) && m.protocols[spec.Kind] != nil {
+			return spec.Kind
+		}
+	}
+	return ""
+}
+
+// 响应预算来自与请求配对的配置，不取客户端 Header；0 使用 30 秒默认值。
+func (m *Manager) ProtocolResponseBudget(appID, path string) (int, int) {
+	if m != nil && m.enabled {
+		for _, spec := range m.parsers {
+			if spec.AppID == appID && spec.Direction == Response && matchesPath(spec.PathPrefix, path) && m.protocols[spec.Kind] != nil {
+				timeout := spec.ResponseTimeoutMS
+				if timeout == 0 {
+					timeout = 30000
+				}
+				return timeout, spec.MaxBodyBytes
+			}
+		}
+	}
+	return 30000, DefaultMaxBodyBytes
 }
 
 func matchesPath(prefix, candidate string) bool {
@@ -213,14 +302,16 @@ func (m *Manager) Parse(in Input) ([]Event, error) {
 		// 身份安全模式采用固定消息契约，拒绝未建模字段。否则后端可能执行
 		// 隐藏在额外 tool_calls/system_prompt 中、而网关没有检查的另一项操作。
 		// 旧的仅解析模式仍允许扩展字段，不能宣称它提供同样的安全保障。
-		if m.identities != nil {
+		if m.identities != nil && m.protocols[spec.Kind] == nil {
 			if err := validateEnvelope(root, spec.Kind); err != nil {
 				return nil, err
 			}
 		}
 		base := Event{ParserName: spec.Name, ParserKind: spec.Kind, AppID: in.AppID, Path: in.Path, Direction: in.Direction, ConnID: in.ConnID, DeviceUUID: in.DeviceUUID}
 		var events []Event
-		if spec.Kind == UserAgentJSON {
+		if plugin := m.protocols[spec.Kind]; plugin != nil {
+			events, err = plugin.Parse(root, base, spec, in)
+		} else if spec.Kind == UserAgentJSON {
 			events, err = parseUserAgent(root, base)
 		} else {
 			events, err = parseAgentAgent(root, base)

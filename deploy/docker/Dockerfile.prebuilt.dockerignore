@@ -1,0 +1,15 @@
+**
+!deploy/
+!deploy/docker/
+!deploy/docker/Dockerfile.prebuilt
+!deploy/docker/Dockerfile.prebuilt.dockerignore
+!.cache/
+!.cache/container-build/
+!.cache/container-build/threshold-server
+!.cache/container-build/adminctl
+!.cache/container-build/ca-certificates.crt
+!.cache/container-build/work/
+!.cache/container-build/work/data/
+!.cache/container-build/work/log/
+!config/
+!config/server_raft.example.yaml

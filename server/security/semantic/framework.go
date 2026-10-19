@@ -312,6 +312,10 @@ func copyEvents(events []Event) []Event {
 			value := *out[i].Identity
 			out[i].Identity = &value
 		}
+		if out[i].Operation != nil {
+			value := *out[i].Operation
+			out[i].Operation = &value
+		}
 	}
 	return out
 }

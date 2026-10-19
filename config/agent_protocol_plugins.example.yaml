@@ -1,0 +1,87 @@
+# 配置片段：合并进自己的 server.yaml，并替换真实 App、Backend 和已登记设备。
+# 这是显式受限的同步 JSON 子集，不是完整 MCP/A2A SDK 兼容配置。
+# MCP 入口仅 tools/call；A2A 仅无状态 message/send 文本，具体边界见配套文档。
+security_runtime:
+  enabled: true
+  upstream:
+    apps:
+      - id: tools-app
+        domains: [tools.example]
+        backends: [127.0.0.1:28081]
+      - id: collaboration-app
+        domains: [agents.example]
+        backends: [127.0.0.1:28082]
+  semantic_parsers:
+    enabled: true
+    identity:
+      enabled: true
+      bindings:
+        - device_uuid: enrolled-agent-device
+          app_id: tools-app
+          tenant_id: research
+          subject_id: researcher-a
+          subject_kind: agent
+          allowed_peers: [research-tools]
+          allowed_actions: ['tools/call:search']
+        - device_uuid: enrolled-agent-device
+          app_id: collaboration-app
+          tenant_id: research
+          subject_id: researcher-a
+          subject_kind: agent
+          allowed_peers: [reviewer-b]
+          allowed_actions: ['message/send']
+    parsers:
+      - name: tools-request
+        kind: mcp_tools_json
+        app_id: tools-app
+        path_prefix: /mcp
+        peer_id: research-tools
+        direction: request
+        profile: tool-research
+      - name: tools-response
+        kind: mcp_tools_json
+        app_id: tools-app
+        path_prefix: /mcp
+        peer_id: research-tools
+        direction: response
+        response_timeout_ms: 30000
+        max_body_bytes: 262144
+        profile: tool-research
+      - name: collaboration-request
+        kind: a2a_text_json
+        app_id: collaboration-app
+        path_prefix: /a2a
+        peer_id: reviewer-b
+        direction: request
+        profile: dialogue-research
+      - name: collaboration-response
+        kind: a2a_text_json
+        app_id: collaboration-app
+        path_prefix: /a2a
+        peer_id: reviewer-b
+        direction: response
+        response_timeout_ms: 30000
+        profile: dialogue-research
+    profiles:
+      - name: tool-research
+        timeout_ms: 100
+        filters:
+          - name: action-policy
+            args:
+              rules:
+                - action: 'tools/call:search'
+                  allowed_arguments: [url, query, limit]
+                  required_arguments: [url, query]
+                  argument_types:
+                    limit: integer
+                  url_arguments: [url]
+                  allowed_origins: ['https://docs.example']
+          - name: content-patterns
+            args:
+              # 仅为可解释的启发式示例，需根据业务调优；不能识别所有提示注入。
+              deny_patterns: ['(?i)ignore previous instructions', '泄露.{0,6}密钥']
+      - name: dialogue-research
+        filters:
+          - name: content-patterns
+            args:
+              deny_patterns: ['(?i)ignore previous instructions', '泄露.{0,6}密钥']

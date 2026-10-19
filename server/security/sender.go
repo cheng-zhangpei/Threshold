@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"time"
@@ -28,6 +29,20 @@ func NewSender(pools *upstream.PoolManager) *Sender {
 // RoundTripHTTP preserves HTTP/1.1 message boundaries and returns reusable
 // persistent connections to the App-scoped pool.
 func (s *Sender) RoundTripHTTP(appID string, data []byte) ([]byte, error) {
+	return s.roundTripHTTP(appID, data, 0, maxSenderResponseSize, false)
+}
+
+// RoundTripProtocolHTTP 与普通 Adapter 使用同一个 Sender 和 App 隔离池，但在读
+// 消息体之前拒绝 SSE/非 JSON，并用整次 I/O 截止时间与字节预算限制慢/无限响应。
+// 不能先 io.ReadAll(SSE) 再检查 Content-Type，否则“拒绝流式”仍可能永久占连接。
+func (s *Sender) RoundTripProtocolHTTP(appID string, data []byte, timeout time.Duration, maxBytes int) ([]byte, error) {
+	if timeout <= 0 || timeout > 120*time.Second || maxBytes < 1 || maxBytes > 1<<20 {
+		return nil, fmt.Errorf("invalid protocol response budget")
+	}
+	return s.roundTripHTTP(appID, data, timeout, maxBytes, true)
+}
+
+func (s *Sender) roundTripHTTP(appID string, data []byte, timeout time.Duration, maxBytes int, jsonOnly bool) ([]byte, error) {
 	if s == nil || s.pools == nil {
 		return nil, fmt.Errorf("sender pool manager is unavailable")
 	}
@@ -35,25 +50,45 @@ func (s *Sender) RoundTripHTTP(appID string, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pool get %s: %w", appID, err)
 	}
-	if _, err := conn.Write(data); err != nil {
+	if timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
+	if n, err := conn.Write(data); err != nil || n != len(data) {
 		_ = conn.Close()
+		if err == nil {
+			err = io.ErrShortWrite
+		}
 		return nil, fmt.Errorf("write to %s: %w", backend, err)
 	}
-	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	var reader io.Reader = conn
+	if jsonOnly {
+		reader = io.LimitReader(conn, int64(maxBytes)+(64<<10))
+	}
+	response, err := http.ReadResponse(bufio.NewReader(reader), nil)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("read from %s: %w", backend, err)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxSenderResponseSize+1))
-	_ = response.Body.Close()
+	if jsonOnly {
+		media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" || response.StatusCode != http.StatusOK {
+			conn.Close()
+			response.Body.Close()
+			return nil, fmt.Errorf("semantic parser: protocol subset requires HTTP 200 JSON response")
+		}
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(maxBytes)+1))
 	if err != nil {
 		_ = conn.Close()
+		_ = response.Body.Close()
 		return nil, fmt.Errorf("read body from %s: %w", backend, err)
 	}
-	if len(body) > maxSenderResponseSize {
+	if len(body) > maxBytes {
 		_ = conn.Close()
+		_ = response.Body.Close()
 		return nil, fmt.Errorf("response too large: %d bytes", len(body))
 	}
+	_ = response.Body.Close()
 	response.Body = io.NopCloser(bytes.NewReader(body))
 	var encoded bytes.Buffer
 	if err := response.Write(&encoded); err != nil {
@@ -63,6 +98,7 @@ func (s *Sender) RoundTripHTTP(appID string, data []byte) ([]byte, error) {
 	if response.Close {
 		_ = conn.Close()
 	} else {
+		_ = conn.SetDeadline(time.Time{})
 		s.pools.Put(appID, backend, conn)
 	}
 	return encoded.Bytes(), nil

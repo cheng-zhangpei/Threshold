@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -121,6 +122,17 @@ func (a *HTTPAdapter) handle(req *ForwardRequest, agent bool) *ForwardResponse {
 		if err := validateAgentHTTP(parsed); err != nil {
 			return &ForwardResponse{Err: err}
 		}
+		if kind := semantics.ProtocolKind(destApp.ID, parsed.Path); kind != "" {
+			if parsed.Method != "POST" {
+				return &ForwardResponse{Err: fmt.Errorf("semantic parser: protocol subset requires POST")}
+			}
+			if media, _, err := mime.ParseMediaType(parsed.Headers["Content-Type"]); err != nil || media != "application/json" {
+				return &ForwardResponse{Err: fmt.Errorf("semantic parser: protocol subset requires application/json")}
+			}
+			if kind == semantic.MCPToolsJSON && parsed.Headers["Mcp-Protocol-Version"] != "2025-11-25" {
+				return &ForwardResponse{Err: fmt.Errorf("semantic parser: unsupported MCP protocol version")}
+			}
+		}
 	}
 
 	// 同应用请求: source 和 dest 相同，或 source 未确定
@@ -181,7 +193,6 @@ func (a *HTTPAdapter) handle(req *ForwardRequest, agent bool) *ForwardResponse {
 	}
 	scrubRes := <-scrubCh
 	finalHeaders := a.injector.Inject(scrubRes.headers, destApp.ID)
-	fullReq := encodeHTTP(parsed.Method, parsed.RawURI, parsed.Host, finalHeaders, parsed.Body)
 	// HTTP Adapter 在此交出完整操作，不再独占插件的事务时序。
 	// 固定授权/字段过滤完成后，公共执行器先裁决，再且仅调用一次 Sender。
 	operation := &runtimeplugin.Request{
@@ -195,7 +206,25 @@ func (a *HTTPAdapter) handle(req *ForwardRequest, agent bool) *ForwardResponse {
 			return &ForwardResponse{Err: fmt.Errorf("semantic parser request denied: unsupported content encoding %q", encoding)}
 		}
 	}
-	result, err := a.executor.ExecuteParsed(context.Background(), operation, decodeSemanticHTTPResponse, func() ([]byte, error) {
+	decoder := decodeSemanticHTTPResponse
+	if semantics.ProtocolKind(destApp.ID, parsed.Path) != "" {
+		decoder = decodeProtocolHTTPResponse
+	}
+	result, err := a.executor.ExecuteMessages(context.Background(), operation, decoder, encodeSemanticHTTPResponse, func(body []byte) ([]byte, error) {
+		if !bytes.Equal(body, parsed.Body) {
+			// 语义清洗改变了正文，不能携带原文的摘要或签名冒充仍有效。
+			for key := range finalHeaders {
+				switch strings.ToLower(key) {
+				case "content-md5", "digest", "content-digest", "repr-digest", "signature", "signature-input":
+					delete(finalHeaders, key)
+				}
+			}
+		}
+		fullReq := encodeHTTP(parsed.Method, parsed.RawURI, parsed.Host, finalHeaders, body)
+		if semantics.ProtocolKind(destApp.ID, parsed.Path) != "" {
+			timeout, budget := semantics.ProtocolResponseBudget(destApp.ID, parsed.Path)
+			return a.sender.RoundTripProtocolHTTP(destApp.ID, fullReq, time.Duration(timeout)*time.Millisecond, budget)
+		}
 		return a.forward(destApp.ID, fullReq)
 	})
 	if err != nil {
@@ -209,6 +238,42 @@ func (a *HTTPAdapter) handle(req *ForwardRequest, agent bool) *ForwardResponse {
 	scrubbedRespHeaders := a.scrubber.ScrubResponse(respHeaders, destApp.ID)
 	fullResp := encodeHTTPResponse(resp, scrubbedRespHeaders, respBody)
 	return &ForwardResponse{Payload: fullResp, SemanticEvents: result.Events}
+}
+
+// encodeSemanticHTTPResponse 只替换已还原的消息体，重新生成长度和分块信息。
+// 清洗后旧摘要/签名不再有效，故移除传输摘要与缓存验证器；不伪造重新签名。
+func encodeSemanticHTTPResponse(raw, body []byte) ([]byte, error) {
+	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(raw)), nil)
+	if err != nil {
+		return nil, err
+	}
+	_ = response.Body.Close()
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	response.ContentLength = int64(len(body))
+	response.TransferEncoding = nil
+	response.Trailer = nil
+	for _, key := range []string{"Content-Length", "Transfer-Encoding", "Trailer", "Content-MD5", "Digest", "Content-Digest", "Repr-Digest", "ETag", "Signature", "Signature-Input"} {
+		response.Header.Del(key)
+	}
+	var out bytes.Buffer
+	if err := response.Write(&out); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// 完整 JSON 子集不接纳 SSE/空 202/HTML；否则通用 JSON 解码器可能漏看承载语义。
+func decodeProtocolHTTPResponse(raw []byte) ([]byte, error) {
+	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(raw)), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("protocol subset requires HTTP 200 JSON response")
+	}
+	return decodeSemanticHTTPResponse(raw)
 }
 
 // decodeSemanticHTTPResponse 只为显式开启响应解析的作用域调用，
@@ -309,6 +374,12 @@ func encodeHTTP(method, path, host string, headers map[string]string, body []byt
 	fmt.Fprintf(&buf, "%s %s HTTP/1.1\r\n", method, path)
 	fmt.Fprintf(&buf, "Host: %s\r\n", host)
 	for k, v := range headers {
+		// 每次按最终正文重新定界，不能保留原 Content-Length 再追加一个新值。
+		// parseHTTP 已还原分块消息体，转发时也不能沿用 Transfer-Encoding。
+		switch strings.ToLower(k) {
+		case "content-length", "transfer-encoding", "trailer", "host":
+			continue
+		}
 		fmt.Fprintf(&buf, "%s: %s\r\n", k, v)
 	}
 	fmt.Fprintf(&buf, "Content-Length: %d\r\n", len(body))
@@ -356,6 +427,9 @@ func encodeHTTPResponse(originalResp []byte, scrubbedHeaders map[string]string, 
 	buf.Write(statusLine)
 	buf.WriteString("\r\n")
 	for k, v := range scrubbedHeaders {
+		if strings.EqualFold(k, "Content-Length") {
+			continue
+		}
 		fmt.Fprintf(&buf, "%s: %s\r\n", k, v)
 	}
 	fmt.Fprintf(&buf, "Content-Length: %d\r\n", len(body))

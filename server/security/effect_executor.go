@@ -1,6 +1,7 @@
 package security
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"time"
@@ -49,11 +50,21 @@ func (e *EffectExecutor) Execute(ctx context.Context, operation *runtimeplugin.R
 // 请求解析成功后才调用插件与 Sender；响应解析发生在已有事务收尾后、向客户端释放前。
 // 解析失败只阻止后续释放，不能撤销已经发生的后端效果。decoder 绝不处理任意 Chunk。
 func (e *EffectExecutor) ExecuteParsed(ctx context.Context, operation *runtimeplugin.Request, decoder func([]byte) ([]byte, error), effect func() ([]byte, error)) (EffectResult, error) {
-	payload, events, err := e.execute(ctx, operation, decoder, effect)
+	if effect == nil {
+		return EffectResult{}, fmt.Errorf("operation effect is nil")
+	}
+	payload, events, err := e.execute(ctx, operation, decoder, nil, func(_ []byte) ([]byte, error) { return effect() }, false)
 	return EffectResult{Payload: payload, Events: events}, err
 }
 
-func (e *EffectExecutor) execute(ctx context.Context, operation *runtimeplugin.Request, decoder func([]byte) ([]byte, error), effect func() ([]byte, error)) ([]byte, []semantic.Event, error) {
+// ExecuteMessages 将清洗后的请求体交回协议 Adapter 编码；响应亦在释放前重新编码。
+// 算法不接触 Sender，协议层不能偷偷继续发送清洗前的闭包变量。
+func (e *EffectExecutor) ExecuteMessages(ctx context.Context, operation *runtimeplugin.Request, decoder func([]byte) ([]byte, error), encoder func([]byte, []byte) ([]byte, error), effect func([]byte) ([]byte, error)) (EffectResult, error) {
+	payload, events, err := e.execute(ctx, operation, decoder, encoder, effect, true)
+	return EffectResult{Payload: payload, Events: events}, err
+}
+
+func (e *EffectExecutor) execute(ctx context.Context, operation *runtimeplugin.Request, decoder func([]byte) ([]byte, error), encoder func([]byte, []byte) ([]byte, error), effect func([]byte) ([]byte, error), canRewrite bool) ([]byte, []semantic.Event, error) {
 	if ctx == nil {
 		return nil, nil, fmt.Errorf("operation context is nil")
 	}
@@ -70,7 +81,8 @@ func (e *EffectExecutor) execute(ctx context.Context, operation *runtimeplugin.R
 		input := semantic.Input{AppID: operation.AppID, Path: operation.Path, Direction: semantic.Request,
 			Body: operation.Body, ConnID: operation.ConnID, DeviceUUID: operation.DeviceUUID}
 		var err error
-		events, err = e.semantics.Evaluate(ctx, input, "")
+		body, parsed, processErr := e.semantics.Process(ctx, input, "")
+		events, err = parsed, processErr
 		if err != nil {
 			return nil, nil, err
 		}
@@ -80,11 +92,16 @@ func (e *EffectExecutor) execute(ctx context.Context, operation *runtimeplugin.R
 		responseInput = input
 		responseInput.Body = nil
 		responseInput.Direction = semantic.Response
+		responseInput.Anchor = semantic.NewExchangeAnchor(events)
 		if e.semantics.Matches(responseInput) && decoder == nil {
 			return nil, nil, fmt.Errorf("semantic parser response requires a complete-message decoder")
 		}
 		// 不修改调用方的操作对象；每轮只把本轮解析事件附加到本轮插件请求。
 		copy := *operation
+		if !canRewrite && !bytes.Equal(body, operation.Body) {
+			return nil, nil, fmt.Errorf("semantic transformed request requires message encoder")
+		}
+		copy.Body = body
 		copy.SemanticEvents = events
 		operation = &copy
 	}
@@ -117,7 +134,11 @@ func (e *EffectExecutor) execute(ctx context.Context, operation *runtimeplugin.R
 		}
 		return nil, nil, err
 	}
-	response, err := effect()
+	var body []byte
+	if operation != nil {
+		body = operation.Body
+	}
+	response, err := effect(body)
 	if err != nil {
 		// 保留原有 after_effect 协议的收尾语义。Abort 只释放插件待决状态，
 		// 不能回滚网络效果，也不在这里自动重发。
@@ -137,9 +158,18 @@ func (e *EffectExecutor) execute(ctx context.Context, operation *runtimeplugin.R
 			return nil, nil, fmt.Errorf("semantic parser response decode denied: %w", err)
 		}
 		responseInput.Body = body
-		parsed, err := e.semantics.Evaluate(ctx, responseInput, expectedPeer)
+		updated, parsed, err := e.semantics.Process(ctx, responseInput, expectedPeer)
 		if err != nil {
 			return nil, nil, fmt.Errorf("semantic parser response denied: %w", err)
+		}
+		if !bytes.Equal(body, updated) {
+			if encoder == nil {
+				return nil, nil, fmt.Errorf("semantic transformed response requires message encoder")
+			}
+			response, err = encoder(response, updated)
+			if err != nil {
+				return nil, nil, fmt.Errorf("semantic response encoding failed: %w", err)
+			}
 		}
 		events = append(events, parsed...)
 	}

@@ -1,0 +1,22 @@
+# Allow-list build context: exclude credentials, databases, documents and deliverables.
+**
+!Dockerfile
+!.dockerignore
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!pkg/
+!pkg/**
+!server/
+!server/**
+!config/
+!config/server_raft.example.yaml
+# Tests are exercised separately; fixtures must never become image build inputs.
+**/*_test.go
+**/testdata/**
+**/*.key
+**/*.pem
+**/*.crt
+**/*.db
+**/*.log

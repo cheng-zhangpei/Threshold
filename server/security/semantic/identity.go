@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"Threshold/server/security/semanticpipeline"
 	"fmt"
 	"strings"
 	"unicode"
@@ -22,6 +23,9 @@ type IdentityBinding struct {
 	SubjectID    string   `yaml:"subject_id" json:"subject_id"`
 	SubjectKind  string   `yaml:"subject_kind" json:"subject_kind"` // user 或 agent
 	AllowedPeers []string `yaml:"allowed_peers" json:"allowed_peers"`
+	// AllowedActions 是协议动作的精确白名单，例如 tools/call:search。
+	// 不支持通配；普通自定义消息协议不依赖此字段。
+	AllowedActions []string `yaml:"allowed_actions,omitempty" json:"allowed_actions,omitempty"`
 }
 
 // VerifiedIdentity 是网关的配置背书：Subject 是连接代表的调用者，Peer 是获准的
@@ -80,6 +84,17 @@ func (m *Manager) configureIdentity(policy *IdentityPolicy, apps map[string]bool
 			seen[peer] = true
 		}
 		b.AllowedPeers = append([]string(nil), b.AllowedPeers...)
+		if len(b.AllowedActions) > 128 {
+			return fmt.Errorf("semantic identity: too many actions")
+		}
+		actions := map[string]bool{}
+		for _, action := range b.AllowedActions {
+			if !validIdentity(action) || actions[action] {
+				return fmt.Errorf("semantic identity: invalid or duplicate action")
+			}
+			actions[action] = true
+		}
+		b.AllowedActions = append([]string(nil), b.AllowedActions...)
 		m.identities[key] = b
 	}
 	// 响应授权必须有相同作用域的请求作为锚点；否则无法在后端产生效果前验证调用者，
@@ -142,7 +157,19 @@ func (m *Manager) Authorize(in Input, events []Event, expectedPeer string) ([]Ev
 				peer = event.Claims.Sender
 			}
 		default:
-			return nil, fmt.Errorf("unsupported semantic identity kind")
+			// 标准协议不自行声明可信调用者；动作还原和协议特有安全校验由
+			// 同一个 ProtocolPlugin 提供，设备/App 绑定与最终白名单仍由内核强制。
+			plugin := m.protocols[event.ParserKind]
+			if plugin == nil {
+				return nil, fmt.Errorf("protocol plugin unavailable")
+			}
+			if err := plugin.Authorize(b, event, in); err != nil {
+				return nil, err
+			}
+			if event.Operation == nil {
+				return nil, fmt.Errorf("protocol plugin omitted operation")
+			}
+			peer = event.Operation.ConfiguredPeer
 		}
 		allowed := false
 		for _, candidate := range b.AllowedPeers {
@@ -161,6 +188,10 @@ func (m *Manager) Authorize(in Input, events []Event, expectedPeer string) ([]Ev
 
 // CloneConfig 深拷贝所有切片，避免调用方在 Reload 后改动已发布的授权快照。
 func CloneConfig(cfg Config) Config {
+	if cfg.ExternalPlugins != nil {
+		p := semanticpipeline.CloneConfig(*cfg.ExternalPlugins)
+		cfg.ExternalPlugins = &p
+	}
 	cfg.Parsers = append([]Spec(nil), cfg.Parsers...)
 	cfg.Profiles = cloneProfiles(cfg.Profiles)
 	if cfg.Identity != nil {
@@ -168,6 +199,7 @@ func CloneConfig(cfg Config) Config {
 		p.Bindings = append([]IdentityBinding(nil), p.Bindings...)
 		for i := range p.Bindings {
 			p.Bindings[i].AllowedPeers = append([]string(nil), p.Bindings[i].AllowedPeers...)
+			p.Bindings[i].AllowedActions = append([]string(nil), p.Bindings[i].AllowedActions...)
 		}
 		cfg.Identity = &p
 	}

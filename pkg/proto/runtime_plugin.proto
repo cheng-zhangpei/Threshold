@@ -87,6 +87,20 @@ message PluginSemanticEvent {
   string claimed_kind = 12;
   // 管理员配置背书的调用者/获准对端，不是消息声明，也不是端到端身份签名。
   PluginBoundIdentity bound_identity = 13;
+  // 动作事实不是操作许可；工具参数和文本仍是不可信输入。
+  PluginProtocolOperation protocol_operation = 14;
+}
+
+message PluginProtocolOperation {
+  string protocol = 1;
+  string version = 2;
+  string rpc_id = 3;
+  string method = 4;
+  string action = 5;
+  string arguments_json = 6;
+  string context_id = 7;
+  string configured_peer = 8;
+  string result_kind = 9;
 }
 
 message PluginBoundIdentity {
