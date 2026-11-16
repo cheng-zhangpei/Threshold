@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"Threshold/operator/internal/observation"
 	"Threshold/operator/internal/resources"
 	"context"
 	"crypto/sha256"
@@ -29,6 +30,7 @@ type LayoutWriter interface {
 }
 type Reconciler struct {
 	Client    dynamic.Interface
+	Observed  *observation.Cache
 	Writer    LayoutWriter
 	Connector Connector
 }
@@ -113,7 +115,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 	if e != nil {
 		return e
 	}
-	sts, e := r.Client.Resource(stsResource).Namespace(cr.GetNamespace()).Get(ctx, cr.GetName(), metav1.GetOptions{})
+	sts, e := observation.Read(ctx, r.Observed, r.Client, stsResource, cr.GetNamespace(), cr.GetName())
 	absent := apierrors.IsNotFound(e)
 	if e != nil && !absent {
 		return e
@@ -158,7 +160,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 		{schema.GroupVersionResource{Version: "v1", Resource: "services"}, cr.GetName() + "-client"},
 		{schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, cr.GetName() + "-config"},
 	} {
-		_, err := r.Client.Resource(child.resource).Namespace(cr.GetNamespace()).Get(ctx, child.name, metav1.GetOptions{})
+		_, err := observation.Read(ctx, r.Observed, r.Client, child.resource, cr.GetNamespace(), child.name)
 		if apierrors.IsNotFound(err) {
 			if e = r.ensure(ctx, cr, count, ids); e != nil {
 				return e
@@ -171,7 +173,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 	}
 	ready, exists := map[int]bool{}, map[int]bool{}
 	for i := 0; i < len(ids); i++ {
-		pod, e := r.Client.Resource(podResource).Namespace(cr.GetNamespace()).Get(ctx, fmt.Sprintf("%s-%d", cr.GetName(), i), metav1.GetOptions{})
+		pod, e := observation.Read(ctx, r.Observed, r.Client, podResource, cr.GetNamespace(), fmt.Sprintf("%s-%d", cr.GetName(), i))
 		if apierrors.IsNotFound(e) {
 			continue
 		}
@@ -183,13 +185,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 			return fmt.Errorf("foreign Pod at ordinal %d", i)
 		}
 		exists[i] = true
-		conditions, _, _ := unstructured.NestedSlice(pod.Object, "status", "conditions")
-		for _, c := range conditions {
-			v, ok := c.(map[string]any)
-			if ok && v["type"] == "Ready" && v["status"] == "True" && pod.GetDeletionTimestamp() == nil {
-				ready[i] = true
-			}
-		}
+		ready[i] = observation.PodReady(pod)
 	}
 	// Leader 可能位于新 Pod，连接器使用已保存身份，而非固定遍历前三个地址。
 	session, e := r.Connector.ConnectMembership(ctx, live)
@@ -222,6 +218,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 			return e
 		}
 	case Add, Promote, Remove:
+		// 缓存用于规划；会改变投票权的动作不能仅依赖可能滞后的 Pod Ready。
+		if r.Observed != nil && (step.Kind == Promote || step.Kind == Remove) {
+			first, end := step.Ordinal, step.Ordinal+1
+			if step.Kind == Remove {
+				first, end = 0, step.Ordinal
+			}
+			for i := first; i < end; i++ {
+				pod, err := r.Client.Resource(podResource).Namespace(cr.GetNamespace()).Get(ctx, fmt.Sprintf("%s-%d", cr.GetName(), i), metav1.GetOptions{})
+				if apierrors.IsNotFound(err) {
+					return Pending{"waiting for live Pod readiness"}
+				}
+				if err != nil {
+					return err
+				}
+				owner := metav1.GetControllerOf(pod)
+				if owner == nil || owner.UID != sts.GetUID() || !observation.PodReady(pod) {
+					return Pending{"waiting for live Pod readiness"}
+				}
+			}
+		}
 		if step.Kind == Add {
 			if e = r.certificates(ctx, cr, len(ids)); e != nil {
 				return e

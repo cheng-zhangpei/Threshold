@@ -32,7 +32,9 @@ kubectl wait --for=condition=Established crd/thresholdclusters.threshold.io --ti
 kubectl apply -f manifests/02-rbac.yaml
 ```
 
-　　Operator 的 Role 限定 threshold-system：CR get/list/watch、status patch，Pod/Secret get，ConfigMap/Service/StatefulSet get/create/patch，PVC get。不授予 Secret list/watch 或 Pod/PVC delete。业务 Pod 不挂载 ServiceAccount Token；Operator 必须挂载自己的集群身份。安装 CRD 的管理员权限和 Operator 的运行权限是两回事。
+　　Operator 的 Role 限定 threshold-system：CR get/list/watch、status patch，Pod/PVC get/list/watch，ConfigMap/Service/StatefulSet get/list/watch/create/patch，Secret 仅 get。不授予 Secret list/watch、Pod/PVC delete 或 Node 权限。业务 Pod 不挂载 ServiceAccount Token；Operator 必须挂载自己的集群身份。安装 CRD 的管理员权限和 Operator 的运行权限是两回事。
+
+　　启用 `-apply` 时，Operator 在消费队列前等待 CR、StatefulSet、Pod、Service、ConfigMap 和 PVC 初始缓存同步。子资源事件唤醒关联 CR，普通部署观察走缓存；关键写入前的 CR、卷身份、证书及投票权变更前的 Pod 就绪仍按需实时核对。升级时先应用新版 RBAC，再更新 Operator 镜像，否则新 Informer 无法完成同步。
 
 ### 2.2 生成一次性测试材料并创建 Secret
 

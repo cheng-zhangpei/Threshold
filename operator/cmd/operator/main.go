@@ -15,6 +15,7 @@ import (
 	"Threshold/operator/internal/controller"
 	"Threshold/operator/internal/kubeaccess"
 	"Threshold/operator/internal/lifecycle"
+	"Threshold/operator/internal/observation"
 	"Threshold/operator/internal/resources"
 	"Threshold/operator/internal/runtimepolicy"
 	"k8s.io/client-go/dynamic"
@@ -55,9 +56,14 @@ func main() {
 	}
 	// 创建我们的controller
 	var writer controller.ResourceWriter
+	var resourceWriter *resources.Writer
+	var observed *observation.Cache
 	mode := "observe-only"
 	if *apply {
-		writer = resources.NewWriter(client)
+		observed = observation.New(client, *namespace)
+		resourceWriter = resources.NewWriter(client)
+		resourceWriter.Observed = observed
+		writer = resourceWriter
 		mode = "manage-resources"
 	}
 	var policy controller.RuntimeReconciler
@@ -71,12 +77,17 @@ func main() {
 	}
 	c, err := controller.NewWithRuntime(client, *namespace, logger, writer, policy)
 	if *membership {
-		coordinator := &lifecycle.Reconciler{Client: client, Writer: resources.NewWriter(client), Connector: &runtimepolicy.GRPCConnector{Root: *runtimeRoot}}
+		coordinator := &lifecycle.Reconciler{Client: client, Observed: observed, Writer: resourceWriter, Connector: &runtimepolicy.GRPCConnector{Root: *runtimeRoot}}
 		c, err = controller.NewWithCoordinator(client, *namespace, logger, coordinator, policy)
 		mode = "coordinate-members-and-runtime"
 	}
 	if err != nil {
 		logger.Fatalf("[operator] startup: %v", err)
+	}
+	if observed != nil {
+		if err := c.WatchChildren(observed); err != nil {
+			logger.Fatalf("[operator] child watches: %v", err)
+		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

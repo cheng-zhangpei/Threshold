@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"Threshold/operator/internal/resources"
@@ -34,6 +35,7 @@ type Controller struct {
 	writer    ResourceWriter
 	runtime   RuntimeReconciler
 	lifecycle RuntimeReconciler
+	children  []cache.SharedIndexInformer
 }
 
 // NewWithCoordinator 把资源与成员的顺序交给协调者；Writer 不直接调用控制面。
@@ -128,24 +130,28 @@ func (c *Controller) enqueue(obj any) {
 // A Controller instance is single-use: its queue cannot reopen after shutdown.
 func (c *Controller) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	// 它先向 API Server 获取当前已有的 ThresholdCluster，再持续监听变化。
-	go func() { defer close(done); c.informer.RunWithContext(runCtx) }()
+	var workers sync.WaitGroup
+	var checks []cache.InformerSynced
+	for _, informer := range append([]cache.SharedIndexInformer{c.informer}, c.children...) {
+		checks = append(checks, informer.HasSynced)
+		workers.Add(1)
+		go func() { defer workers.Done(); informer.RunWithContext(runCtx) }()
+	}
 
 	wake := context.AfterFunc(runCtx, c.queue.ShutDown)
 
-	defer func() { cancel(); c.queue.ShutDown(); wake(); <-done }()
+	defer func() { cancel(); c.queue.ShutDown(); wake(); workers.Wait() }()
 	syncCtx, stopSync := context.WithTimeout(runCtx, 30*time.Second)
 	// 这还是首次的operator启动的同步先确认初始名单已经拿到，再开始消费工作队列。”
-	//这里等待的是 Operator 自己的资源缓存，不是等待 Threshold Pod Ready，更不是等待 Raft 达成多数派。
-	synced := cache.WaitForCacheSync(syncCtx.Done(), c.informer.HasSynced)
+	// 这里等待的是 Operator 自己的资源缓存，不是等待 Threshold Pod Ready，更不是等待 Raft 达成多数派。
+	synced := cache.WaitForCacheSync(syncCtx.Done(), checks...)
 	stopSync()
 
 	if !synced {
 		if ctx.Err() != nil {
 			return nil
 		}
-		return fmt.Errorf("initial ThresholdCluster cache sync failed; check CRD installation and get/list/watch permissions")
+		return fmt.Errorf("initial ThresholdCluster cache sync failed (CR or watched children); check CRD installation and list/watch permissions")
 	}
 
 	c.logger.Printf("[operator] cache synced: namespace=%s mode=%s", c.namespace, c.mode())
@@ -256,9 +262,7 @@ func (c *Controller) reconcile(ctx context.Context, key string) error {
 		c.logger.Printf("[operator] runtime reconciled: key=%s generation=%d", key, obj.GetGeneration())
 	}
 	c.logger.Printf("[operator] resources ensured: key=%s generation=%d resources=%d rollout=manual", key, obj.GetGeneration(), len(desired))
-	// Child informers are a later step. Until then a bounded periodic pass heals
-	// deleted/drifted children even if the CR itself has not changed.
-	//  这个地方要入队的原因是。可能ThresholdCluster没有变化，但是其他的子资源发生了变化，这种情况是需要让我们的cluster感知到资源的变化触发concile的
+	// 事件之外保留低频复查，也能跟进没有 Kubernetes 事件的外部状态变化。
 	c.queue.AddAfter(key, 30*time.Second)
 	return nil
 }

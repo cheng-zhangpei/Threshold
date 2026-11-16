@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"reflect"
 
+	"Threshold/operator/internal/observation"
+
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,19 +24,21 @@ const fieldManager = "threshold-operator"
 // Writer 是显式启用的写入边界。CR 通常从 informer 缓存读取；准备写子资源时，
 // 再核对 API Server 中父对象的身份/声明版本，以及子资源的实际归属。
 // 这些检查和多个资源的写入不是同一事务，不能保证整个部署原子完成。
-type Writer struct{ client dynamic.Interface }
+type Writer struct {
+	client   dynamic.Interface
+	Observed *observation.Cache
+}
 
 func NewWriter(client dynamic.Interface) *Writer { return &Writer{client: client} }
 
 // Prepare 读取公共模板并生成节点配置。不读取 Secret 内容，也不修改输入 ConfigMap。
-// 当前仅 CR 有 informer；模板每轮直接读取，30 秒周期复查可发现模板更新。
 // 生成配置更新不等于进程热加载；已有 Pod 仍需受控重启，不能当作运行中策略 API。
 func (w *Writer) Prepare(ctx context.Context, cr *unstructured.Unstructured) ([]Object, error) {
 	if _, err := Build(cr); err != nil {
 		return nil, err
 	}
 	name, _, _ := unstructured.NestedString(cr.Object, "spec", "configMapName")
-	obj, err := w.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(cr.GetNamespace()).Get(ctx, name, metav1.GetOptions{})
+	obj, err := observation.Read(ctx, w.Observed, w.client, observation.ConfigMaps, cr.GetNamespace(), name)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +52,7 @@ func (w *Writer) Prepare(ctx context.Context, cr *unstructured.Unstructured) ([]
 // PrepareLayout 与 Prepare 共用模板解析，只改变协调者已经核验过的成员布局。
 func (w *Writer) PrepareLayout(ctx context.Context, cr *unstructured.Unstructured, count int, ids []uint64) ([]Object, error) {
 	name, _, _ := unstructured.NestedString(cr.Object, "spec", "configMapName")
-	obj, err := w.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(cr.GetNamespace()).Get(ctx, name, metav1.GetOptions{})
+	obj, err := observation.Read(ctx, w.Observed, w.client, observation.ConfigMaps, cr.GetNamespace(), name)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +71,7 @@ func (w *Writer) EnsureLayout(ctx context.Context, cr *unstructured.Unstructured
 
 // Ensure 让实际资源靠近期望定义：先检查，再创建或 apply，不直接访问 etcd。
 // cr 是缓存中的用户声明副本，desired 是 Prepare 的生成结果；currentObjects 是
-// 本轮直接从 API Server 读到的子资源。失败返回给工作队列，稍后重新读取/检查，
+// 从观察缓存读到的子资源，写入依赖 API Server 的身份/版本前置条件。失败返回给工作队列，
 // 不把旧 patch 原样无限重发，也不删除资源来绕过冲突。
 func (w *Writer) Ensure(ctx context.Context, cr *unstructured.Unstructured, desired []Object) error {
 	return w.ensure(ctx, cr, desired, false)
@@ -110,8 +114,7 @@ func (w *Writer) ensure(ctx context.Context, cr *unstructured.Unstructured, desi
 	// 尽早返回，避免其他资源已经被创建。但检查之后仍可能发生并发变化。
 	currentObjects := make([]*unstructured.Unstructured, len(desired))
 	for i, item := range desired { // 这是渴望的状态
-		// TODO 这里缓存还需要考虑，暂时先直接从apiserver里面拿
-		current, err := w.client.Resource(item.Resource).Namespace(ns).Get(ctx, item.Desired.GetName(), metav1.GetOptions{})
+		current, err := observation.Read(ctx, w.Observed, w.client, item.Resource, ns, item.Desired.GetName())
 		if apierrors.IsNotFound(err) {
 			continue
 		}

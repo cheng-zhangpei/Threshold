@@ -53,7 +53,7 @@ func TestOperatorRBACContract(t *testing.T) {
 	if sa.AutomountServiceAccountToken == nil || !*sa.AutomountServiceAccountToken {
 		t.Fatal("Operator lacks mounted identity")
 	}
-	expected := map[string][]string{"threshold.io/thresholdclusters": {"get", "list", "watch"}, "threshold.io/thresholdclusters/status": {"patch"}, "/secrets": {"get"}, "/pods": {"get"}, "/configmaps": {"get", "create", "patch"}, "/services": {"get", "create", "patch"}, "apps/statefulsets": {"get", "create", "patch"}, "/persistentvolumeclaims": {"get"}}
+	expected := map[string][]string{"threshold.io/thresholdclusters": {"get", "list", "watch"}, "threshold.io/thresholdclusters/status": {"patch"}, "/secrets": {"get"}, "/pods": {"get", "list", "watch"}, "/configmaps": {"get", "list", "watch", "create", "patch"}, "/services": {"get", "list", "watch", "create", "patch"}, "apps/statefulsets": {"get", "list", "watch", "create", "patch"}, "/persistentvolumeclaims": {"get", "list", "watch"}}
 	seen := map[string]bool{}
 	for _, rule := range role.Rules {
 		if len(rule.APIGroups) != 1 || len(rule.NonResourceURLs) != 0 || len(rule.ResourceNames) != 0 {

@@ -22,21 +22,20 @@ rules:
   - apiGroups: [threshold.io]
     resources: [thresholdclusters/status]
     verbs: [patch]
-  # 扩容前核验引用证书与逐 Pod 就绪；不授予 Secret 列表/监听或 Pod 写入。
+  # 仅定点读取引用证书，不把整个命名空间的 Secret 放入缓存。
   - apiGroups: ['']
-    resources: [secrets, pods]
+    resources: [secrets]
     verbs: [get]
-  # 公共模板 GET，派生配置和 Service create/patch；不删除、不强制接管。
+  - apiGroups: ['']
+    resources: [pods, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  # Informer 观察模板及部署，Writer 只创建或 patch，不删除、不强制接管。
   - apiGroups: ['']
     resources: [configmaps, services]
-    verbs: [get, create, patch]
+    verbs: [get, list, watch, create, patch]
   - apiGroups: [apps]
     resources: [statefulsets]
-    verbs: [get, create, patch]
-  # 只核对保留卷的集群身份；创建 PVC 由 StatefulSet 控制器完成。
-  - apiGroups: ['']
-    resources: [persistentvolumeclaims]
-    verbs: [get]
+    verbs: [get, list, watch, create, patch]
 # 不授予 Pod/PVC 删除或 CRD 安装；Raft 调整另需网关管理员 Token。
 # 注意：能创建工作负载本身就是高权限，间接可引用 Secret；仅限可信管理员使用。
 ---
