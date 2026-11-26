@@ -571,6 +571,16 @@ func (g *Group) Propose(ctx context.Context, c Command) (Result, error) {
 // as learners; promotion is permitted only after their match index reaches the
 // leader's committed index. Removing members still needs the OLD quorum.
 func (g *Group) ChangeMember(ctx context.Context, requestID string, kind pb.ConfChangeType, id uint64, endpoint ...string) (Result, error) {
+	return g.changeMember(ctx, requestID, kind, id, nil, endpoint...)
+}
+
+// ChangeMemberAt 将成员版本检查与提议放在同一把锁内。回执先于版本检查，
+// 因此成功后的重试仍返回原结果；expected 不属于动作摘要，重读版本不改变动作身份。
+func (g *Group) ChangeMemberAt(ctx context.Context, requestID string, kind pb.ConfChangeType, id uint64, expected uint64, endpoint ...string) (Result, error) {
+	return g.changeMember(ctx, requestID, kind, id, &expected, endpoint...)
+}
+
+func (g *Group) changeMember(ctx context.Context, requestID string, kind pb.ConfChangeType, id uint64, expected *uint64, endpoint ...string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -641,6 +651,23 @@ func (g *Group) ChangeMember(ctx context.Context, requestID string, kind pb.Conf
 		}
 	}
 	progress, exists := status.Progress[id]
+	if expected != nil {
+		var current uint64
+		err := g.disk.db.View(func(tx *bolt.Tx) error {
+			var err error
+			current, err = readConfVersion(tx)
+			return err
+		})
+		if err != nil {
+			err = g.failLocked(err)
+			g.mu.Unlock()
+			return Result{}, err
+		}
+		if current != *expected {
+			g.mu.Unlock()
+			return Result{}, fmt.Errorf("%w: expected=%d current=%d", ErrConfVersionConflict, *expected, current)
+		}
+	}
 	switch kind {
 	case pb.ConfChangeAddLearnerNode:
 		var retired bool

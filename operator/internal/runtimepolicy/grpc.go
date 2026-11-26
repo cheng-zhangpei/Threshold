@@ -122,18 +122,26 @@ func (s *membershipSession) View(ctx context.Context) (lifecycle.View, error) {
 	if e != nil {
 		return lifecycle.View{}, e
 	}
-	out := lifecycle.View{Commit: v.Commit, Retired: v.RetiredIds}
+	if v.ConfVersion == nil {
+		return lifecycle.View{}, fmt.Errorf("Leader does not support membership versions; upgrade Server before Operator")
+	}
+	out := lifecycle.View{Commit: v.Commit, Retired: v.RetiredIds, ConfVersion: v.GetConfVersion()}
 	for _, m := range v.Members {
 		out.Members = append(out.Members, lifecycle.Member{ID: m.Id, Learner: m.Learner, Match: m.MatchIndex, Endpoint: m.Endpoint})
 	}
 	return out, nil
 }
-func (s *membershipSession) Change(ctx context.Context, request, action string, id uint64, endpoint string) error {
-	v, e := pb.NewClusterControlClient(s.conn).ChangeMember(ctx, &pb.ClusterMemberRequest{Token: s.token, RequestId: request, Action: action, MemberId: id, Endpoint: endpoint})
+func (s *membershipSession) Change(ctx context.Context, request, action string, id uint64, endpoint string, expected uint64) error {
+	v, e := pb.NewClusterControlClient(s.conn).ChangeMember(ctx, &pb.ClusterMemberRequest{Token: s.token, RequestId: request, Action: action, MemberId: id, Endpoint: endpoint, ExpectedConfVersion: &expected})
 	if e != nil {
 		return e
 	}
 	if !v.Success {
+		if v.Code == "conf_version_conflict" {
+			// 正常竞争：结束旧决策，短间隔重入 Reconcile。下一轮重读 CR/K8S/Leader，
+			// 不在此处换版本后重发同一计划，不修改声明式目标。
+			return lifecycle.Pending{Stage: "membership version changed; refresh and replan"}
+		}
 		return fmt.Errorf("membership change rejected: %s", v.Reason)
 	}
 	return nil

@@ -142,14 +142,16 @@ func (x *ClusterStatusResponse) GetApplied() uint64 {
 }
 
 type ClusterMemberRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
-	RequestId     string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	MemberId      uint64                 `protobuf:"varint,3,opt,name=member_id,json=memberId,proto3" json:"member_id,omitempty"`
-	Action        string                 `protobuf:"bytes,4,opt,name=action,proto3" json:"action,omitempty"`     // add-learner, promote, remove
-	Endpoint      string                 `protobuf:"bytes,5,opt,name=endpoint,proto3" json:"endpoint,omitempty"` // advertised peer host:port, required for add-learner
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Token     string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	RequestId string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	MemberId  uint64                 `protobuf:"varint,3,opt,name=member_id,json=memberId,proto3" json:"member_id,omitempty"`
+	Action    string                 `protobuf:"bytes,4,opt,name=action,proto3" json:"action,omitempty"`     // add-learner, promote, remove
+	Endpoint  string                 `protobuf:"bytes,5,opt,name=endpoint,proto3" json:"endpoint,omitempty"` // advertised peer host:port, required for add-learner
+	// 必填（包括显式 0）；来自 GetMembership，缺失时拒绝，不能降级为无版本写入。
+	ExpectedConfVersion *uint64 `protobuf:"varint,6,opt,name=expected_conf_version,json=expectedConfVersion,proto3,oneof" json:"expected_conf_version,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ClusterMemberRequest) Reset() {
@@ -217,11 +219,20 @@ func (x *ClusterMemberRequest) GetEndpoint() string {
 	return ""
 }
 
+func (x *ClusterMemberRequest) GetExpectedConfVersion() uint64 {
+	if x != nil && x.ExpectedConfVersion != nil {
+		return *x.ExpectedConfVersion
+	}
+	return 0
+}
+
 type ClusterMemberResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
 	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	Index         uint64                 `protobuf:"varint,3,opt,name=index,proto3" json:"index,omitempty"`
+	Code          string                 `protobuf:"bytes,4,opt,name=code,proto3" json:"code,omitempty"`                                   // conf_version_conflict / expected_conf_version_required
+	ConfVersion   uint64                 `protobuf:"varint,5,opt,name=conf_version,json=confVersion,proto3" json:"conf_version,omitempty"` // 本次成功动作的版本，不是此刻最新版本
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -273,6 +284,20 @@ func (x *ClusterMemberResponse) GetReason() string {
 func (x *ClusterMemberResponse) GetIndex() uint64 {
 	if x != nil {
 		return x.Index
+	}
+	return 0
+}
+
+func (x *ClusterMemberResponse) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *ClusterMemberResponse) GetConfVersion() uint64 {
+	if x != nil {
+		return x.ConfVersion
 	}
 	return 0
 }
@@ -396,6 +421,7 @@ type ClusterMembershipResponse struct {
 	Applied       uint64                 `protobuf:"varint,3,opt,name=applied,proto3" json:"applied,omitempty"`
 	Members       []*ClusterMemberInfo   `protobuf:"bytes,4,rep,name=members,proto3" json:"members,omitempty"`
 	RetiredIds    []uint64               `protobuf:"varint,5,rep,packed,name=retired_ids,json=retiredIds,proto3" json:"retired_ids,omitempty"`
+	ConfVersion   *uint64                `protobuf:"varint,6,opt,name=conf_version,json=confVersion,proto3,oneof" json:"conf_version,omitempty"` // presence 用于拒绝不支持版本校验的旧服务端
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -465,6 +491,13 @@ func (x *ClusterMembershipResponse) GetRetiredIds() []uint64 {
 	return nil
 }
 
+func (x *ClusterMembershipResponse) GetConfVersion() uint64 {
+	if x != nil && x.ConfVersion != nil {
+		return *x.ConfVersion
+	}
+	return 0
+}
+
 var File_pkg_proto_cluster_proto protoreflect.FileDescriptor
 
 const file_pkg_proto_cluster_proto_rawDesc = "" +
@@ -477,18 +510,22 @@ const file_pkg_proto_cluster_proto_rawDesc = "" +
 	"\x06leader\x18\x03 \x01(\x04R\x06leader\x12\x12\n" +
 	"\x04term\x18\x04 \x01(\x04R\x04term\x12\x16\n" +
 	"\x06commit\x18\x05 \x01(\x04R\x06commit\x12\x18\n" +
-	"\aapplied\x18\x06 \x01(\x04R\aapplied\"\x9c\x01\n" +
+	"\aapplied\x18\x06 \x01(\x04R\aapplied\"\xef\x01\n" +
 	"\x14ClusterMemberRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x02 \x01(\tR\trequestId\x12\x1b\n" +
 	"\tmember_id\x18\x03 \x01(\x04R\bmemberId\x12\x16\n" +
 	"\x06action\x18\x04 \x01(\tR\x06action\x12\x1a\n" +
-	"\bendpoint\x18\x05 \x01(\tR\bendpoint\"_\n" +
+	"\bendpoint\x18\x05 \x01(\tR\bendpoint\x127\n" +
+	"\x15expected_conf_version\x18\x06 \x01(\x04H\x00R\x13expectedConfVersion\x88\x01\x01B\x18\n" +
+	"\x16_expected_conf_version\"\x96\x01\n" +
 	"\x15ClusterMemberResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x14\n" +
-	"\x05index\x18\x03 \x01(\x04R\x05index\"0\n" +
+	"\x05index\x18\x03 \x01(\x04R\x05index\x12\x12\n" +
+	"\x04code\x18\x04 \x01(\tR\x04code\x12!\n" +
+	"\fconf_version\x18\x05 \x01(\x04R\vconfVersion\"0\n" +
 	"\x18ClusterMembershipRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\"z\n" +
 	"\x11ClusterMemberInfo\x12\x0e\n" +
@@ -496,14 +533,16 @@ const file_pkg_proto_cluster_proto_rawDesc = "" +
 	"\alearner\x18\x02 \x01(\bR\alearner\x12\x1f\n" +
 	"\vmatch_index\x18\x03 \x01(\x04R\n" +
 	"matchIndex\x12\x1a\n" +
-	"\bendpoint\x18\x04 \x01(\tR\bendpoint\"\xbe\x01\n" +
+	"\bendpoint\x18\x04 \x01(\tR\bendpoint\"\xf7\x01\n" +
 	"\x19ClusterMembershipResponse\x12\x16\n" +
 	"\x06leader\x18\x01 \x01(\x04R\x06leader\x12\x16\n" +
 	"\x06commit\x18\x02 \x01(\x04R\x06commit\x12\x18\n" +
 	"\aapplied\x18\x03 \x01(\x04R\aapplied\x126\n" +
 	"\amembers\x18\x04 \x03(\v2\x1c.threshold.ClusterMemberInfoR\amembers\x12\x1f\n" +
 	"\vretired_ids\x18\x05 \x03(\x04R\n" +
-	"retiredIds2\x8f\x02\n" +
+	"retiredIds\x12&\n" +
+	"\fconf_version\x18\x06 \x01(\x04H\x00R\vconfVersion\x88\x01\x01B\x0f\n" +
+	"\r_conf_version2\x8f\x02\n" +
 	"\x0eClusterControl\x12N\n" +
 	"\tGetStatus\x12\x1f.threshold.ClusterStatusRequest\x1a .threshold.ClusterStatusResponse\x12Q\n" +
 	"\fChangeMember\x12\x1f.threshold.ClusterMemberRequest\x1a .threshold.ClusterMemberResponse\x12Z\n" +
@@ -551,6 +590,8 @@ func file_pkg_proto_cluster_proto_init() {
 	if File_pkg_proto_cluster_proto != nil {
 		return
 	}
+	file_pkg_proto_cluster_proto_msgTypes[2].OneofWrappers = []any{}
+	file_pkg_proto_cluster_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

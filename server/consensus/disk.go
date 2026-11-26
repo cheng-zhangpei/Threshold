@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -22,8 +23,35 @@ var receiptBucket = []byte("receipts")
 type disk struct{ db *bolt.DB }
 
 type image struct {
-	Resources map[string][]byte `json:"resources"`
-	Receipts  map[string][]byte `json:"receipts"`
+	Resources   map[string][]byte `json:"resources"`
+	Receipts    map[string][]byte `json:"receipts"`
+	ConfVersion uint64            `json:"conf_version"`
+}
+
+// 成员版本是最近一次已应用 ConfChange 的日志索引，不随普通命令增长。
+// 老库没有标记时，从已有成员回执恢复；没有成员写入历史则从 0 开始。
+func readConfVersion(tx *bolt.Tx) (uint64, error) {
+	if raw := tx.Bucket(metaBucket).Get([]byte("conf_version")); raw != nil {
+		if len(raw) != 8 {
+			return 0, fmt.Errorf("consensus: invalid conf version")
+		}
+		return binary.BigEndian.Uint64(raw), nil
+	}
+	var version uint64
+	err := tx.Bucket(receiptBucket).ForEach(func(k, v []byte) error {
+		if !strings.HasPrefix(string(k), "membership:") {
+			return nil
+		}
+		var r Result
+		if err := json.Unmarshal(v, &r); err != nil {
+			return err
+		}
+		if r.Index > version {
+			version = r.Index
+		}
+		return nil
+	})
+	return version, err
 }
 
 func openDisk(path, group string, id uint64) (*disk, error) {
@@ -77,6 +105,11 @@ func readIndex(tx *bolt.Tx) (uint64, error) {
 
 func capture(tx *bolt.Tx) ([]byte, error) {
 	i := image{Resources: map[string][]byte{}, Receipts: map[string][]byte{}}
+	var err error
+	i.ConfVersion, err = readConfVersion(tx)
+	if err != nil {
+		return nil, err
+	}
 	for name, dst := range map[string]map[string][]byte{string(resourceBucket): i.Resources, string(receiptBucket): i.Receipts} {
 		if err := tx.Bucket([]byte(name)).ForEach(func(k, v []byte) error { dst[string(k)] = append([]byte(nil), v...); return nil }); err != nil {
 			return nil, err
@@ -107,7 +140,19 @@ func restoreImage(tx *bolt.Tx, raw []byte) error {
 			}
 		}
 	}
-	return nil
+	// 旧快照未携带版本时，从恢复后的回执恢复，避免沿用接收节点的旧标记。
+	version := i.ConfVersion
+	if version == 0 {
+		if err := tx.Bucket(metaBucket).Delete([]byte("conf_version")); err != nil {
+			return err
+		}
+		var err error
+		version, err = readConfVersion(tx)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Bucket(metaBucket).Put([]byte("conf_version"), indexKey(version))
 }
 
 // load builds a checkpoint at the atomically persisted applied index, retaining
@@ -293,6 +338,9 @@ func (d *disk) apply(e pb.Entry, cs *pb.ConfState, requestID string, command *Co
 			}
 		}
 		if cs != nil {
+			if err := m.Put([]byte("conf_version"), indexKey(e.Index)); err != nil {
+				return err
+			}
 			id, endpoint, removed, err := memberEndpoint(e)
 			if err != nil {
 				return err

@@ -25,11 +25,15 @@ message ClusterMemberRequest {
   uint64 member_id = 3;
   string action = 4; // add-learner, promote, remove
   string endpoint = 5; // advertised peer host:port, required for add-learner
+  // 必填（包括显式 0）；来自 GetMembership，缺失时拒绝，不能降级为无版本写入。
+  optional uint64 expected_conf_version = 6;
 }
 message ClusterMemberResponse {
   bool success = 1;
   string reason = 2;
   uint64 index = 3;
+  string code = 4; // conf_version_conflict / expected_conf_version_required
+  uint64 conf_version = 5; // 本次成功动作的版本，不是此刻最新版本
 }
 
 message ClusterMembershipRequest { string token = 1; }
@@ -45,4 +49,5 @@ message ClusterMembershipResponse {
   uint64 applied = 3;
   repeated ClusterMemberInfo members = 4;
   repeated uint64 retired_ids = 5;
+  optional uint64 conf_version = 6; // presence 用于拒绝不支持版本校验的旧服务端
 }

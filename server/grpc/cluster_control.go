@@ -2,7 +2,9 @@ package grpc
 
 import (
 	"Threshold/pkg/proto/pb"
+	"Threshold/server/consensus"
 	"context"
+	"errors"
 	"fmt"
 	rp "go.etcd.io/raft/v3/raftpb"
 )
@@ -30,6 +32,9 @@ func (s *clusterControl) ChangeMember(ctx context.Context, r *pb.ClusterMemberRe
 	if h.cluster == nil {
 		return &pb.ClusterMemberResponse{Reason: "cluster disabled"}, nil
 	}
+	if r.ExpectedConfVersion == nil {
+		return &pb.ClusterMemberResponse{Reason: "expected_conf_version required; read GetMembership first", Code: "expected_conf_version_required"}, nil
+	}
 	var kind rp.ConfChangeType
 	switch r.Action {
 	case "add-learner":
@@ -44,11 +49,14 @@ func (s *clusterControl) ChangeMember(ctx context.Context, r *pb.ClusterMemberRe
 	default:
 		return &pb.ClusterMemberResponse{Reason: "unknown membership action"}, nil
 	}
-	result, err := h.controlNode.ChangeControlMember(ctx, r.RequestId, kind, r.MemberId, r.Endpoint)
+	result, err := h.controlNode.ChangeControlMemberAt(ctx, r.RequestId, kind, r.MemberId, r.GetExpectedConfVersion(), r.Endpoint)
 	if err != nil {
+		if errors.Is(err, consensus.ErrConfVersionConflict) {
+			return &pb.ClusterMemberResponse{Reason: err.Error(), Code: "conf_version_conflict"}, nil
+		}
 		return &pb.ClusterMemberResponse{Reason: err.Error()}, nil
 	}
-	return &pb.ClusterMemberResponse{Success: true, Index: result.Index}, nil
+	return &pb.ClusterMemberResponse{Success: true, Index: result.Index, ConfVersion: result.Index}, nil
 }
 
 // GetMembership 不公开拓扑或进度给匿名客户端；barrier 后读 Leader 视图。
@@ -68,7 +76,7 @@ func (s *clusterControl) GetMembership(ctx context.Context, r *pb.ClusterMembers
 	if err != nil {
 		return nil, err
 	}
-	out := &pb.ClusterMembershipResponse{Leader: view.Leader, Commit: view.Commit, Applied: view.Applied, RetiredIds: view.Retired}
+	out := &pb.ClusterMembershipResponse{Leader: view.Leader, Commit: view.Commit, Applied: view.Applied, RetiredIds: view.Retired, ConfVersion: &view.ConfVersion}
 	for _, m := range view.Members {
 		out.Members = append(out.Members, &pb.ClusterMemberInfo{Id: m.ID, Learner: m.Learner, MatchIndex: m.Match, Endpoint: m.Endpoint})
 	}

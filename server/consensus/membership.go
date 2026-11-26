@@ -66,6 +66,7 @@ type MemberInfo struct {
 }
 type MembershipView struct {
 	Leader, Commit, Applied uint64
+	ConfVersion             uint64
 	Members                 []MemberInfo
 	Retired                 []uint64
 }
@@ -83,6 +84,11 @@ func (g *Group) MembershipView() (MembershipView, error) {
 	out := MembershipView{Leader: s.ID, Commit: s.Commit, Applied: g.applied}
 	endpoints := map[uint64]string{}
 	err := g.disk.db.View(func(tx *bolt.Tx) error {
+		var err error
+		out.ConfVersion, err = readConfVersion(tx)
+		if err != nil {
+			return err
+		}
 		return tx.Bucket(resourceBucket).ForEach(func(k, v []byte) error {
 			var key []string
 			if err := json.Unmarshal(k, &key); err != nil {

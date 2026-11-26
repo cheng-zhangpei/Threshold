@@ -44,6 +44,20 @@ Readiness 和 Match 是观察，节点可能随后崩溃；健康门槛不能承
 
 ## Review 顺序
 
+### 成员配置版本（2026-11-26）
+
+`GetMembership.conf_version` 是最近一次已应用成员变更的日志索引，而不是当前 Commit/Applied、Kubernetes generation 或 App 版本。成员变更 apply 时在同一 Bolt 事务内更新版本、ConfState、回执和 applied 标记；快照携带该版本，重启和接收快照后恢复。老库/老快照没有标记时从成员回执的最大索引恢复；没有成员回执则从 0 开始，Operator 必须先读取实际视图，不猜测版本。
+
+Operator 将本轮视图版本绑定到 `Step.ExpectedConfVersion`，成员 RPC 显式携带 `expected_conf_version`（0 也是有效版本）。服务端在 Group 的同一锁内先查稳定 request ID 回执，再检查 Leader、未完成成员变更和预期版本，匹配才提议；版本不匹配不追加该请求的 ConfChange。expected 不是去重摘要的一部分，同动作在重读版本后仍可命中原回执；换动作/身份/端点却复用 request ID 则拒绝。
+
+冲突返回 `code=conf_version_conflict`；连接器将其转换为正常 Pending，结束旧计划，约两秒后重读 CR、K8S 及 Leader 成员视图再决策。CR spec 不因冲突而修改，不在连接器里替换版本盲目重发。版本不是 CR 中另一份可写权威状态，也不覆盖 Pod Ready、追平、卷身份等校验。
+
+升级须先暂停成员运维并升级所有 Server，再升级 adminctl/Operator；旧客户端没有 expected 时新 Server 拒绝，旧 Leader 没有版本字段时新客户端拒绝自动降级。混合旧新 Server 阶段不承诺成员版本语义：旧进程不认识新快照字段，不能继续进行成员变更。内部未带版本的 `Group.ChangeMember` 仅保留低层调用/兼容测试入口；外部管理 RPC 统一走 `ChangeMemberAt`。
+
+这套 CAS 只约束成员配置，不是 Raft 防脑裂机制，也不是 K8S 与 Raft 的跨系统事务，仍要求单个可写 Operator。
+
+本次验证：Operator 全量 `go test ./...`；共识、Node、gRPC、adminctl、protobuf 相关回归；新增版本测试的 consensus race，以及 lifecycle/runtimepolicy race；相关 go vet 均通过。新增用例覆盖相同版本并发决策、过期请求拒绝、同 ID 换动作拒绝、回执优先于旧/新预期版本、普通业务写入不推进成员版本、数量回到原值但版本前进、旧库回执迁移、learner 实际快照追赶、重启换 Leader 保留版本，以及 Operator 冲突后重新读取视图。真实三／五 Server 多进程回归包含 adminctl 成员扩缩容、故障切换、动态配置与业务检查；公共 RPC 缺版本/错版本被拒绝且成员视图不变。未部署 Kubernetes、未升级镜像，不将多进程验证写成新版 Operator 的 K8S 验收。
+
 1. `cmd/operator/main.go`：`-membership` 必须同时有 `-apply` 和控制面凭据，默认不启用。
 2. `internal/controller/controller.go`：NewWithCoordinator → reconcile → 正常等待的两秒重新观察；status-only 更新不制造自循环。
 3. `internal/lifecycle/reconcile.go`：读取真实状态 → Plan → 只执行所选步骤；guard、status CAS 与外部副作用边界。

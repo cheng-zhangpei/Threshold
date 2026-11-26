@@ -18,7 +18,7 @@ import (
 
 type Session interface {
 	View(context.Context) (View, error)
-	Change(context.Context, string, string, uint64, string) error
+	Change(context.Context, string, string, uint64, string, uint64) error
 	Close() error
 }
 type Connector interface {
@@ -265,7 +265,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 		// request ID 与成员生命周期绑定，不跟 generation 绑定：响应丢失/目标更新
 		// 后仍可命中同一 Raft receipt；退役成员使用新 ID，不会碰撞旧请求。
 		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%s", cr.GetUID(), step.ID, step.Kind)))
-		if e = session.Change(ctx, fmt.Sprintf("operator-%x", digest), step.Kind, step.ID, endpoint); e != nil {
+		if e = session.Change(ctx, fmt.Sprintf("operator-%x", digest), step.Kind, step.ID, endpoint, step.ExpectedConfVersion); e != nil {
 			return e
 		}
 	case Stable:

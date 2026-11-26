@@ -47,3 +47,11 @@ func (n *Node) ControlStatus() (raft.BasicStatus, error) {
 	}
 	return n.controlPlane.Status()
 }
+
+// ChangeControlMemberAt 为外部成员管理提供版本前置条件；不在 Node 层先读后写。
+func (n *Node) ChangeControlMemberAt(ctx context.Context, requestID string, kind pb.ConfChangeType, memberID, expected uint64, endpoint string) (consensus.Result, error) {
+	if n.controlPlane == nil {
+		return consensus.Result{}, ErrConsensusDisabled
+	}
+	return n.controlPlane.ChangeMemberAt(ctx, requestID, kind, memberID, expected, endpoint)
+}

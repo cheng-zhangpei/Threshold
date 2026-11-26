@@ -11,9 +11,10 @@ import (
 )
 
 var (
-	ErrNotLeader     = errors.New("consensus: not leader")
-	ErrStopped       = errors.New("consensus: stopped")
-	ErrPendingChange = errors.New("consensus: membership change pending")
+	ErrNotLeader           = errors.New("consensus: not leader")
+	ErrStopped             = errors.New("consensus: stopped")
+	ErrPendingChange       = errors.New("consensus: membership change pending")
+	ErrConfVersionConflict = errors.New("consensus: membership version conflict")
 )
 
 const MaxCommandBytes = 1 << 20

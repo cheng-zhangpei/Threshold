@@ -313,6 +313,34 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 	runCLI("register", "-server", nodes[leader].grpc, "-uuid", "cluster-device", "-os", "linux", "-ip", "127.0.0.1")
 	rawToken, _ := os.ReadFile(filepath.Join(cliDir, "data", "admin.token"))
 	adminToken := strings.TrimSpace(string(rawToken))
+	// 公共 RPC 必须拒绝缺版本/过期版本，不能把这些请求提交为成员日志。
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		view, err := nodes[leader].status.GetMembership(ctx, &pb.ClusterMembershipRequest{Token: adminToken})
+		if err != nil || view.ConfVersion == nil {
+			cancel()
+			t.Fatalf("member version unavailable: %v", err)
+		}
+		for _, missing := range []bool{true, false} {
+			req := &pb.ClusterMemberRequest{Token: adminToken, RequestId: fmt.Sprintf("invalid-version-%t", missing), Action: "remove", MemberId: 3}
+			code := "expected_conf_version_required"
+			if !missing {
+				bad := view.GetConfVersion() + 1
+				req.ExpectedConfVersion = &bad
+				code = "conf_version_conflict"
+			}
+			reply, err := nodes[leader].status.ChangeMember(ctx, req)
+			if err != nil || reply.Success || reply.Code != code {
+				cancel()
+				t.Fatalf("invalid member version accepted: %+v %v", reply, err)
+			}
+		}
+		after, err := nodes[leader].status.GetMembership(ctx, &pb.ClusterMembershipRequest{Token: adminToken})
+		cancel()
+		if err != nil || after.GetConfVersion() != view.GetConfVersion() || len(after.Members) != 3 {
+			t.Fatalf("rejected request changed membership: %+v %v", after, err)
+		}
+	}
 	// 新成员查询用于 Operator 的阶段判断；必须经管理员认证，不能把
 	// GetStatus 的匿名发现接口当成可直接用来编排的权威拓扑。
 	assertMembership := func(expected int, learner uint64) {
@@ -906,7 +934,12 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 		t.Fatal("removed process liveness should survive until orchestrator removes it")
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 4*time.Second)
-	reused, err := nodes[newLeader].status.ChangeMember(ctx, &pb.ClusterMemberRequest{Token: adminToken, RequestId: "reuse-removed-four", MemberId: 4, Action: "add-learner", Endpoint: nodes[4].peer})
+	memberView, err := nodes[newLeader].status.GetMembership(ctx, &pb.ClusterMembershipRequest{Token: adminToken})
+	if err != nil || memberView.ConfVersion == nil {
+		cancel()
+		t.Fatalf("membership version unavailable: %v", err)
+	}
+	reused, err := nodes[newLeader].status.ChangeMember(ctx, &pb.ClusterMemberRequest{Token: adminToken, RequestId: "reuse-removed-four", MemberId: 4, Action: "add-learner", Endpoint: nodes[4].peer, ExpectedConfVersion: memberView.ConfVersion})
 	cancel()
 	if err == nil && reused.Success {
 		t.Fatal("retired member ID was reused")

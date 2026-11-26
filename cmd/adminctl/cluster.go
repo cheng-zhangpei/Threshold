@@ -45,7 +45,16 @@ func cmdCluster(args []string) {
 		*requestID = uuid.NewString()
 	}
 	fmt.Printf("membership request_id=%s\n", *requestID)
-	r, err := client.ChangeMember(ctx, &pb.ClusterMemberRequest{Token: mustLoadToken(), RequestId: *requestID, MemberId: *id, Action: action, Endpoint: *endpoint})
+	token := mustLoadToken()
+	view, err := client.GetMembership(ctx, &pb.ClusterMembershipRequest{Token: token})
+	if err != nil {
+		log.Fatal(err)
+	}
+	// 读取与写入之间若有成员变化，服务端拒绝，不自动替管理员重做决策。
+	if view.ConfVersion == nil {
+		log.Fatal("Leader does not support membership versions; upgrade Server first")
+	}
+	r, err := client.ChangeMember(ctx, &pb.ClusterMemberRequest{Token: token, RequestId: *requestID, MemberId: *id, Action: action, Endpoint: *endpoint, ExpectedConfVersion: view.ConfVersion})
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -14,16 +14,18 @@ type Member struct {
 	Endpoint string
 }
 type View struct {
-	Commit  uint64
-	Members []Member
-	Retired []uint64
+	ConfVersion uint64
+	Commit      uint64
+	Members     []Member
+	Retired     []uint64
 }
 type Step struct {
-	Kind    string
-	Count   int
-	IDs     []uint64
-	ID      uint64
-	Ordinal int
+	ExpectedConfVersion uint64
+	Kind                string
+	Count               int
+	IDs                 []uint64
+	ID                  uint64
+	Ordinal             int
 }
 
 const (
@@ -39,7 +41,7 @@ const (
 // Plan 不做 I/O。ids 来自持久化 status，count 来自 StatefulSet，view 来自 Leader。
 // 因此某个 RPC 成功但响应丢失时，下轮看成员实际状态，不重新猜测执行结果。
 func Plan(want, count int, ids []uint64, view View, ready map[int]bool, exists map[int]bool) (Step, error) {
-	s := Step{IDs: append([]uint64(nil), ids...), Count: count}
+	s := Step{IDs: append([]uint64(nil), ids...), Count: count, ExpectedConfVersion: view.ConfVersion}
 	if want < 3 || want > 9 || want%2 == 0 || count < 3 || count > 9 || len(ids) < count || len(ids) > count+1 {
 		return s, fmt.Errorf("invalid staged membership layout")
 	}

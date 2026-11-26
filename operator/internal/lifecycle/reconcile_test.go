@@ -37,7 +37,10 @@ func (f *fakeControl) ConnectMembership(context.Context, *unstructured.Unstructu
 }
 func (f *fakeControl) View(context.Context) (View, error) { return f.view, nil }
 func (f *fakeControl) Close() error                       { return nil }
-func (f *fakeControl) Change(_ context.Context, request, action string, id uint64, endpoint string) error {
+func (f *fakeControl) Change(_ context.Context, request, action string, id uint64, endpoint string, expected uint64) error {
+	if expected != f.view.ConfVersion {
+		return Pending{"membership version changed"}
+	}
 	if request == "" {
 		return fmt.Errorf("missing request identity")
 	}
@@ -63,6 +66,7 @@ func (f *fakeControl) Change(_ context.Context, request, action string, id uint6
 		}
 		f.view.Retired = append(f.view.Retired, id)
 	}
+	f.view.ConfVersion++
 	if f.lose {
 		f.lose = false
 		return fmt.Errorf("response lost after commit")
