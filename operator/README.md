@@ -1,5 +1,9 @@
 # Threshold Operator：CRD、控制器与最小资源协调
 
+[项目中文入口](../README.md) · [English overview](../README.en.md) · [当前源码部署：中文](../doc/USAGE.zh-CN.md) / [English](../doc/USAGE.en.md)
+
+**版本说明（2026-11-26）：**下文的分阶段开发描述和 2026-10-09 镜像验收是历史记录。当前 main 已新增子资源 Informer 缓存、事件触发协调和成员 `confVersion` CAS；不能把旧镜像当成当前源码，也不能将本机新代码测试写成新版 K8S 验收。新装当前源码请先阅读上面的使用指南；历史交付脚本固定旧镜像，不自动生成最新兼容发行版。
+
 　　云原生交付入口：[delivery/README.md](delivery/README.md)、[管理员手册](delivery/CLOUD_NATIVE_ADMIN_GUIDE.md)、[部署与配置指南](delivery/CONFIG_GUIDE.md)。维护者使用 delivery/build.ps1 生成白名单 ZIP，不包含现有凭据，不依赖 Helm。
 
 　　最新真实验收：Operator `20261009-control-v4` 与 Server `20261009-control-v2` 已部署，成员协调开启；真实 3→5→3→5→3、五节点业务/动态 App、Leader 重启、保留 PVC 身份重分配与扩容中 Operator 重启通过。最终恢复三个 voter，保留五份 PVC。以 [SCALING_ACCEPTANCE_20261009.md](SCALING_ACCEPTANCE_20261009.md) 为最新能力证据；[RELEASE_20261009.md](RELEASE_20261009.md) 保留上一阶段 v3 发布记录。

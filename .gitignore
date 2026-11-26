@@ -6,6 +6,7 @@ libthreshold/.idea
 libthreshold/build
 .idea
 .cache/
+.private/
 bin/
 deliver/
 *.exe

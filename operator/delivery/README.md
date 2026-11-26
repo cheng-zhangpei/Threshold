@@ -1,5 +1,9 @@
 # Threshold Operator 部署交付包
 
+[当前源码中文使用指南](../../doc/USAGE.zh-CN.md) · [English guide](../../doc/USAGE.en.md)
+
+**注意：**本目录主要保留以下历史镜像交付约定，不代表最新 main 的镜像包。2026-11 新增的 Informer 缓存和成员版本 CAS 尚未形成新版 K8S 验收发行；`build.ps1` 固定历史镜像且读取本地 adminctl 缓存，重新打包前必须核对二进制、镜像与 RPC 版本一致。Git 源码目录不包含打包时派生的全部编号 manifests；不要直接把包内路径当作源码路径。
+
 版本：20261009-control-v4；Server：20261009-control-v2；目标平台 linux/amd64。
 
 这是分阶段 kubectl 部署包，不依赖 Helm。主入口为 **CLOUD_NATIVE_ADMIN_GUIDE.md**（架构、日常运维、扩缩容、调优与 Operator 原理），安装命令与字段详解在 **CONFIG_GUIDE.md**。不能对 manifests/ 整目录一次 apply：05 是首次资源创建模式，07 是管理员就绪后的成员/策略协调模式，会修改同一个 Operator Deployment。

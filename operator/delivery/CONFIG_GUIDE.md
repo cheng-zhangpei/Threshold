@@ -1,5 +1,7 @@
 # 配置与部署指南
 
+> 版本边界：本指南的编号 manifests 命令面向生成后的交付包，历史配套为 Operator 20261009-control-v4 / Server 20261009-control-v2。当前源码部署入口见[中文](../../doc/USAGE.zh-CN.md) / [English](../../doc/USAGE.en.md)。不要将新版 adminctl/Operator 与旧 Server 混用执行成员变更；旧打包脚本不自动生成最新配套版本。下文新增缓存权限说明只适用于新版源码。
+
 　　本指南用于新装一个 `threshold-system/threshold` 集群；初始三个 voter，随后可逐步扩到五个。集群名、命名空间、证书 SAN、挂载路径和 Token 目录相互关联，初次使用请保留这两个名称。使用任意自己的业务后端替换 demo 后端即可，不需要手填 Pod IP、Raft ID 或各节点 YAML。
 
 ## 1. 启动需要哪些东西
