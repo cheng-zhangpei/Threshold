@@ -320,6 +320,16 @@ func (d *disk) apply(e pb.Entry, cs *pb.ConfState, requestID string, command *Co
 					r.Code = "version_conflict"
 				} else {
 					r.Version++
+					if command.Resource == "runtime_config" {
+						// 回执只保存公开摘要，不复制可能含凭据的配置正文。
+						var meta struct {
+							SHA256    string `json:"sha256"`
+							AppliedAt int64  `json:"applied_at"`
+						}
+						if json.Unmarshal(command.Value, &meta) == nil {
+							r.ConfigSHA256, r.ConfigTime = meta.SHA256, meta.AppliedAt
+						}
+					}
 					next, err := json.Marshal(Resource{Version: r.Version, Value: command.Value, Deleted: command.Delete})
 					if err != nil {
 						return err

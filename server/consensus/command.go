@@ -53,10 +53,12 @@ func (c Command) validate() error {
 // Result is a durable receipt, not just an append acknowledgement. A context
 // timeout is ambiguous: retry the SAME request ID and payload, or query Receipt.
 type Result struct {
-	Index   uint64 `json:"index"`
-	Version uint64 `json:"version"`
-	Code    string `json:"code"`
-	Digest  string `json:"digest"`
+	ConfigSHA256 string `json:"config_sha256,omitempty"`
+	ConfigTime   int64  `json:"config_time,omitempty"`
+	Index        uint64 `json:"index"`
+	Version      uint64 `json:"version"`
+	Code         string `json:"code"`
+	Digest       string `json:"digest"`
 }
 
 type Resource struct {

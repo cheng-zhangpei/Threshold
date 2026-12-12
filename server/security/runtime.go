@@ -102,6 +102,9 @@ type Adapter interface {
 
 type defaultRuntime struct {
 	mu               sync.RWMutex
+	reloadMu         sync.Mutex
+	users            *sync.WaitGroup
+	retiring         sync.WaitGroup
 	closed           bool
 	cfg              RuntimeConfig
 	adapters         []Adapter
@@ -159,6 +162,7 @@ func NewRuntime(cfg RuntimeConfig) (Runtime, error) {
 		return nil, err
 	}
 	return &defaultRuntime{
+		users:            new(sync.WaitGroup),
 		cfg:              cfg,
 		adapters:         components.adapters,
 		fallback:         components.fallback,
@@ -274,20 +278,25 @@ func (r *defaultRuntime) Process(req *ForwardRequest) *ForwardResponse {
 		}
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
 	if r.closed {
+		r.mu.RUnlock()
 		return &ForwardResponse{Err: fmt.Errorf("security runtime is closed")}
 	}
-	if req == nil {
-		return &ForwardResponse{Err: fmt.Errorf("forward request is nil")}
+	// 在同一个读锁内固定本次操作的 Adapter 及其资源。Reload 发布新代后，
+	// 当前请求仍用旧代过滤响应；最后一个引用退出前不会关闭旧连接池。
+	adapters, fallback, users := r.adapters, r.fallback, r.users
+	if users != nil {
+		users.Add(1)
+		defer users.Done()
 	}
+	r.mu.RUnlock()
 	// 这里会遍历adapter列表一个合适的adapter将数据丢出去（按照协议进行路由）
-	for _, adapter := range r.adapters {
+	for _, adapter := range adapters {
 		if adapter.Detect(req.RawPayload) {
 			return adapter.Handle(req)
 		}
 	}
-	return r.fallback.Handle(req)
+	return fallback.Handle(req)
 }
 
 func (r *defaultRuntime) PlanStream(req *StreamRequest) (*StreamPlan, error) {
@@ -363,13 +372,29 @@ func (r *defaultRuntime) RuntimePlugins() []runtimeplugin.Status {
 // Reload builds and validates a complete replacement before publishing any
 // part of it. Requests see either the old generation or the new generation.
 func (r *defaultRuntime) Reload(update RuntimeConfig) error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	// 最多保留一代正在排空的资源。连续发布会受背压，但正常请求不持此锁。
+	r.retiring.Wait()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		return fmt.Errorf("security runtime is closed")
 	}
 	merged := mergeRuntimeConfig(r.cfg, update)
+	// 外部插件可能在 Configure 时覆盖服务端状态，不假设它支持多代并存。
+	// 此类发布保留排空后切换的行为；普通路由更新不必等待旧请求。
+	exclusive := externalGeneration(r.cfg) || externalGeneration(merged)
+	if exclusive && r.users != nil {
+		r.users.Wait()
+	}
+	if !exclusive {
+		r.mu.Unlock()
+	}
 	components, err := buildRuntimeComponents(merged)
+	if !exclusive {
+		r.mu.Lock()
+	}
 	if err != nil {
 		r.mu.Unlock()
 		return fmt.Errorf("security runtime reload: %w", err)
@@ -377,6 +402,8 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 	oldPoolManager := r.poolManager
 	oldRuntimePlugins := r.runtimePlugins
 	oldSemantics := r.semantics
+	oldUsers := r.users
+	r.users = new(sync.WaitGroup)
 	r.cfg = merged
 	r.adapters = components.adapters
 	r.fallback = components.fallback
@@ -390,14 +417,26 @@ func (r *defaultRuntime) Reload(update RuntimeConfig) error {
 	r.semantics = components.semantics
 	r.sender = components.sender
 	r.mu.Unlock()
-	_ = oldSemantics.Close()
-	if oldPoolManager != nil {
-		oldPoolManager.Close()
-	}
-	if oldRuntimePlugins != nil && oldRuntimePlugins != components.runtimePlugins {
-		_ = oldRuntimePlugins.Close()
-	}
+	r.retiring.Add(1)
+	go func() {
+		defer r.retiring.Done()
+		if oldUsers != nil {
+			oldUsers.Wait()
+		}
+		_ = oldSemantics.Close()
+		if oldPoolManager != nil {
+			oldPoolManager.Close()
+		}
+		if oldRuntimePlugins != nil && oldRuntimePlugins != components.runtimePlugins {
+			_ = oldRuntimePlugins.Close()
+		}
+	}()
 	return nil
+}
+
+func externalGeneration(cfg RuntimeConfig) bool {
+	return cfg.RuntimePlugins != nil && len(cfg.RuntimePlugins.Plugins) != 0 ||
+		cfg.SemanticParsers != nil && cfg.SemanticParsers.ExternalPlugins != nil
 }
 
 func changedUpstreamApps(previous, next *upstream.UpstreamConfig) []string {
@@ -428,6 +467,8 @@ func changedUpstreamApps(previous, next *upstream.UpstreamConfig) []string {
 }
 
 func (r *defaultRuntime) Close() error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -438,6 +479,10 @@ func (r *defaultRuntime) Close() error {
 	runtimePlugins := r.runtimePlugins
 	semantics := r.semantics
 	r.mu.Unlock()
+	if r.users != nil {
+		r.users.Wait()
+	}
+	r.retiring.Wait()
 	_ = semantics.Close()
 	if poolManager != nil {
 		poolManager.Close()

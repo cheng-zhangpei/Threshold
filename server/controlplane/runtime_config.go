@@ -53,12 +53,14 @@ type persistedRuntimeConfig struct {
 // persistence. A successful Apply means both the live Runtime and the durable
 // applied snapshot refer to the returned version.
 type RuntimeConfigManager struct {
-	mu      sync.Mutex
-	store   storage.VersionedStore
-	runtime security.Runtime
-	current storage.VersionedValue
-	meta    persistedRuntimeConfig
-	commit  func(context.Context, uint64, []byte) (storage.VersionedValue, error)
+	mu            sync.Mutex
+	store         storage.VersionedStore
+	runtime       security.Runtime
+	current       storage.VersionedValue
+	meta          persistedRuntimeConfig
+	commit        func(context.Context, uint64, []byte) (storage.VersionedValue, error)
+	receipt       func(string) (RuntimeConfigSnapshot, bool, error)
+	authoritative bool
 }
 
 // NewRuntimeConfigManager restores a previously applied configuration. On a
@@ -127,6 +129,14 @@ func (m *RuntimeConfigManager) Apply(ctx context.Context, expectedVersion uint64
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	canonical, err := marshalRuntimeConfig(parsed.SecurityRuntime)
+	if err != nil {
+		return RuntimeConfigSnapshot{}, err
+	}
+	ctx, prior, done, err := m.retry(ctx, expectedVersion, "apply", canonical)
+	if done || err != nil {
+		return prior, err
+	}
 	return m.applyRuntimeConfigLocked(ctx, expectedVersion, parsed.SecurityRuntime, nextRuntimeCfg)
 }
 
@@ -166,6 +176,10 @@ func (m *RuntimeConfigManager) GetApp(id string) (upstream.AppConfig, RuntimeCon
 func (m *RuntimeConfigManager) UpsertApp(ctx context.Context, expectedVersion uint64, app upstream.AppConfig) (RuntimeConfigSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	ctx, prior, done, err := m.retry(ctx, expectedVersion, "upsert", app)
+	if done || err != nil {
+		return prior, err
+	}
 	cfg, _, err := parseRuntimeConfigYAML(m.meta.ConfigYAML)
 	if err != nil {
 		return RuntimeConfigSnapshot{}, fmt.Errorf("decode current runtime config: %w", err)
@@ -193,6 +207,10 @@ func (m *RuntimeConfigManager) UpsertApp(ctx context.Context, expectedVersion ui
 func (m *RuntimeConfigManager) DeleteApp(ctx context.Context, expectedVersion uint64, id string) (RuntimeConfigSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	ctx, prior, done, err := m.retry(ctx, expectedVersion, "delete", id)
+	if done || err != nil {
+		return prior, err
+	}
 	cfg, _, err := parseRuntimeConfigYAML(m.meta.ConfigYAML)
 	if err != nil {
 		return RuntimeConfigSnapshot{}, fmt.Errorf("decode current runtime config: %w", err)

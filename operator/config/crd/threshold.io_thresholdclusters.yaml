@@ -37,6 +37,13 @@ spec:
             status:
               type: object
               properties:
+                runtimePolicy:
+                  type: object
+                  description: Last verification of explicitly managed Apps on the Leader, not an all-replica acknowledgement.
+                  properties:
+                    observedGeneration: {type: integer, format: int64}
+                    state: {type: string, enum: [LeaderVerified, Unconfirmed]}
+                    version: {type: string, pattern: '^[0-9]+$'}
                 membership:
                   type: object
                   properties:

@@ -158,7 +158,7 @@ func (r *Reconciler) guard(ctx context.Context, cr *unstructured.Unstructured) e
 // Reconcile 每轮从 Leader 读当前版本，不缓存“上轮已成功”的判断。响应丢失后重试
 // 会发现实际 App 已相等而跳过写入，不会为同样配置持续追加 Raft 日志。
 // 多 App 非事务：已成功的项保留，下轮继续收敛；CAS 失败不强制覆盖并发写入。
-func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructured) error {
+func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructured) (retErr error) {
 	apps, e := Desired(cr)
 	if e != nil || len(apps) == 0 {
 		return e
@@ -166,6 +166,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 	if e = r.guard(ctx, cr); e != nil {
 		return e
 	}
+	var verified uint64
+	defer func() {
+		state := "LeaderVerified"
+		if retErr != nil {
+			state = "Unconfirmed"
+			verified = 0
+		}
+		if err := r.report(ctx, cr, state, verified); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
 	session, e := r.Connector.Connect(ctx, cr)
 	if e != nil {
 		return e
@@ -214,5 +225,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 			return fmt.Errorf("App 控制面未提交；下轮重新读取状态")
 		}
 	}
+	// 多 App 不是一个事务：必须从同一份 Leader 快照核验全部声明，
+	// 不能把最后一次 Upsert 的成功当作整份声明已验证。
+	observed, err := session.List(ctx)
+	if err != nil || observed == nil || observed.Reason != "" || observed.Version == 0 {
+		return fmt.Errorf("cannot verify published App policy")
+	}
+	index := make(map[string]*pb.AppResource, len(observed.Apps))
+	for _, a := range observed.Apps {
+		index[a.GetId()] = a
+	}
+	for _, a := range apps {
+		got := index[a.ID]
+		if (a.State == "absent" && got != nil) || (a.State != "absent" && (got == nil || !equal(got, protoApp(a)))) {
+			return fmt.Errorf("App policy changed before verification")
+		}
+	}
+	verified = observed.Version
 	return nil
 }

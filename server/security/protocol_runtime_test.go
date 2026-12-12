@@ -22,9 +22,8 @@ func protocolRuntimeConfig(target, kind string) RuntimeConfig {
 	return cfg
 }
 
-// 当前 Runtime 用读锁持有整条操作的同一代组件；Reload 等旧请求结束后发布。
-// 验证不会出现“旧策略准入、新策略解释响应”的混代。该机制不承诺取消在途请求。
-func TestProtocolReloadWaitsForInflightGeneration(t *testing.T) {
+// 让真实后端故意延迟响应；新请求应立即被新策略拒绝，旧响应仍用原策略解释。
+func TestProtocolReloadPinsInflightGeneration(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(entered)
@@ -40,6 +39,12 @@ func TestProtocolReloadWaitsForInflightGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rt.(*defaultRuntime).Close()
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
 	request := protocolRequest(target, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}}}`)
 	done := make(chan *ForwardResponse, 1)
 	go func() { done <- rt.Process(request) }()
@@ -53,11 +58,17 @@ func TestProtocolReloadWaitsForInflightGeneration(t *testing.T) {
 	go func() { reloaded <- rt.Reload(cfg) }()
 	select {
 	case err := <-reloaded:
-		close(release)
-		t.Fatalf("published during old generation: %v", err)
-	case <-time.After(30 * time.Millisecond):
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("new policy blocked by old response")
+	}
+	if rt.Process(request).Err == nil {
+		t.Fatal("new generation action revocation not enforced")
 	}
 	close(release)
+	released = true
 	select {
 	case response := <-done:
 		if response.Err != nil {
@@ -65,17 +76,6 @@ func TestProtocolReloadWaitsForInflightGeneration(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("old request stuck")
-	}
-	select {
-	case err := <-reloaded:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("reload stuck")
-	}
-	if rt.Process(request).Err == nil {
-		t.Fatal("new generation action revocation not enforced")
 	}
 }
 func protocolRequest(target, body string) *ForwardRequest {

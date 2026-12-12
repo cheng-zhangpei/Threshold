@@ -421,8 +421,8 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 	if adminToken == "" {
 		t.Fatal("adminctl token missing")
 	}
-	// Contended real RPC mutations share one committed version, not independent
-	// replica-local CAS results. Exactly one request may advance version two.
+	// 同一意图重复提交，所有调用取得同一版本。另一个不同意图用同样
+	// 的旧基线必须被拒绝，而不是借用成功回执覆盖当前配置。
 	var winners atomic.Int64
 	var concurrent sync.WaitGroup
 	for i := 0; i < 12; i++ {
@@ -432,14 +432,20 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			r, err := nodes[leader].client.UpsertApp(ctx, &pb.UpsertAppRequest{Token: adminToken, ExpectedVersion: 2, App: &pb.AppResource{Id: "app", Domains: []string{"app.test"}, Paths: []string{"/"}, Subnet: "127.0.0.0/8", Backends: []string{bAddr}}})
-			if err == nil && r.Success {
+			if err == nil && r.Success && r.Version == 3 && r.ConfigSha256 != "" {
 				winners.Add(1)
 			}
 		}()
 	}
 	concurrent.Wait()
-	if winners.Load() != 1 {
-		t.Fatalf("concurrent App CAS winners=%d, want 1", winners.Load())
+	if winners.Load() != 12 {
+		t.Fatalf("identical App retry receipts=%d, want 12", winners.Load())
+	}
+	staleCtx, staleCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stale, staleErr := nodes[leader].client.UpsertApp(staleCtx, &pb.UpsertAppRequest{Token: adminToken, ExpectedVersion: 2, App: &pb.AppResource{Id: "app", Backends: []string{aAddr}}})
+	staleCancel()
+	if staleErr != nil || stale.Success {
+		t.Fatalf("stale different intent: %v %v", stale, staleErr)
 	}
 	health := func(id uint64, path string) int {
 		client := &http.Client{Timeout: 4 * time.Second}
@@ -1013,6 +1019,25 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 		}
 		return false
 	})
+	// 模拟原 RPC 回包丢失：整个集群重启后，在更高版本上重放旧请求。
+	// 历史回执仍为 v3，读取当前状态时不得倒退。
+	replayCtx, replayCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	client := nodes[removedLeader].client
+	before, replayErr := client.ListApps(replayCtx, &pb.ListAppsRequest{Token: adminToken})
+	if replayErr != nil || before.Version < 3 {
+		replayCancel()
+		t.Fatalf("pre-replay version: %v %v", before, replayErr)
+	}
+	historical, replayErr := client.UpsertApp(replayCtx, &pb.UpsertAppRequest{Token: adminToken, ExpectedVersion: 2, App: &pb.AppResource{Id: "app", Domains: []string{"app.test"}, Paths: []string{"/"}, Subnet: "127.0.0.0/8", Backends: []string{bAddr}}})
+	if replayErr != nil || !historical.Success || historical.Version != 3 || historical.ConfigSha256 == "" || historical.AppliedAt == 0 {
+		replayCancel()
+		t.Fatalf("lost historical receipt: %v %v", historical, replayErr)
+	}
+	after, replayErr := client.ListApps(replayCtx, &pb.ListAppsRequest{Token: adminToken})
+	replayCancel()
+	if replayErr != nil || after.Version != before.Version {
+		t.Fatalf("historical retry changed config: %v %v", after, replayErr)
+	}
 	runCLI("cluster", "remove", "-server", nodes[removedLeader].grpc, "-id", fmt.Sprint(removedLeader), "-request-id", "remove-current-leader")
 	var remainingLeader uint64
 	eventually(t, "remaining processes could not elect after removing leader", func() bool {

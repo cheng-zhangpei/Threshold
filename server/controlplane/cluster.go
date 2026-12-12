@@ -57,10 +57,36 @@ func StartCluster(group *consensus.Group, host *consensus.Host, manager *Runtime
 	if len(proposer) > 0 {
 		c.propose = proposer[0]
 	}
+	manager.mu.Lock()
+	manager.receipt = func(id string) (RuntimeConfigSnapshot, bool, error) {
+		r, found, err := group.Receipt(id)
+		if err != nil || !found {
+			return RuntimeConfigSnapshot{}, found, err
+		}
+		if r.Code != "ok" {
+			return RuntimeConfigSnapshot{}, true, storage.ErrVersionConflict
+		}
+		return RuntimeConfigSnapshot{Version: r.Version, SHA256: r.ConfigSHA256, AppliedAt: r.ConfigTime}, true, nil
+	}
+	manager.mu.Unlock()
 	manager.BindConsensus(func(ctx context.Context, version uint64, raw []byte) (storage.VersionedValue, error) {
-		r, err := c.propose(ctx, consensus.Command{RequestID: uuid.NewString(), Resource: "runtime_config", Key: "current", ExpectedVersion: version, Value: raw})
+		id, ok := ctx.Value(configIntentKey{}).(string)
+		if !ok {
+			return storage.VersionedValue{}, fmt.Errorf("missing runtime intent")
+		}
+		r, err := c.propose(ctx, consensus.Command{RequestID: id, Resource: "runtime_config", Key: "current", ExpectedVersion: version, Value: raw})
 		if err != nil {
-			return storage.VersionedValue{}, err
+			// 另一 Leader 的同一意图可能已提交；两次提议中的服务端时间戳
+			// 不同。只接受本地持久回执及原始提交值，不安装重试构造的字节。
+			receipt, found, readErr := group.Receipt(id)
+			if readErr != nil || !found || receipt.Code != "ok" {
+				return storage.VersionedValue{}, err
+			}
+			actual, readErr := group.LocalResource("runtime_config", "current")
+			if readErr != nil || actual.Version != receipt.Version {
+				return storage.VersionedValue{}, err
+			}
+			return storage.VersionedValue{Version: actual.Version, Value: actual.Value}, nil
 		}
 		if r.Code != "ok" {
 			return storage.VersionedValue{}, storage.ErrVersionConflict
