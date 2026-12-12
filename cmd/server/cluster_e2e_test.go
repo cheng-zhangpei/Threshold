@@ -1028,6 +1028,11 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 		replayCancel()
 		t.Fatalf("pre-replay version: %v %v", beforeReplay, replayErr)
 	}
+	newer, replayErr := client.UpsertApp(replayCtx, &pb.UpsertAppRequest{Token: adminToken, ExpectedVersion: beforeReplay.Version, App: &pb.AppResource{Id: "receipt-probe", Domains: []string{"receipt-probe.test"}, Backends: []string{"127.0.0.1:1"}}})
+	if replayErr != nil || !newer.Success || newer.Version <= 3 {
+		replayCancel()
+		t.Fatalf("could not establish newer policy: %v %v", newer, replayErr)
+	}
 	historical, replayErr := client.UpsertApp(replayCtx, &pb.UpsertAppRequest{Token: adminToken, ExpectedVersion: 2, App: &pb.AppResource{Id: "app", Domains: []string{"app.test"}, Paths: []string{"/"}, Subnet: "127.0.0.0/8", Backends: []string{bAddr}}})
 	if replayErr != nil || !historical.Success || historical.Version != 3 || historical.ConfigSha256 == "" || historical.AppliedAt == 0 {
 		replayCancel()
@@ -1035,7 +1040,7 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 	}
 	after, replayErr := client.ListApps(replayCtx, &pb.ListAppsRequest{Token: adminToken})
 	replayCancel()
-	if replayErr != nil || after.Version != beforeReplay.Version {
+	if replayErr != nil || after.Version != newer.Version {
 		t.Fatalf("historical retry changed config: %v %v", after, replayErr)
 	}
 	runCLI("cluster", "remove", "-server", nodes[removedLeader].grpc, "-id", fmt.Sprint(removedLeader), "-request-id", "remove-current-leader")
