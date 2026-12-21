@@ -125,7 +125,7 @@ func (s *membershipSession) View(ctx context.Context) (lifecycle.View, error) {
 	if v.ConfVersion == nil {
 		return lifecycle.View{}, fmt.Errorf("Leader does not support membership versions; upgrade Server before Operator")
 	}
-	out := lifecycle.View{Commit: v.Commit, Retired: v.RetiredIds, ConfVersion: v.GetConfVersion()}
+	out := lifecycle.View{Leader: v.Leader, Commit: v.Commit, Retired: v.RetiredIds, ConfVersion: v.GetConfVersion()}
 	for _, m := range v.Members {
 		out.Members = append(out.Members, lifecycle.Member{ID: m.Id, Learner: m.Learner, Match: m.MatchIndex, Endpoint: m.Endpoint})
 	}
@@ -143,6 +143,19 @@ func (s *membershipSession) Change(ctx context.Context, request, action string, 
 			return lifecycle.Pending{Stage: "membership version changed; refresh and replan"}
 		}
 		return fmt.Errorf("membership change rejected: %s", v.Reason)
+	}
+	return nil
+}
+
+func (s *membershipSession) Transfer(ctx context.Context, leader, target, expected uint64) error {
+	reply, err := pb.NewClusterControlClient(s.conn).TransferLeader(ctx, &pb.ClusterTransferRequest{
+		Token: s.token, ExpectedLeader: leader, TargetId: target, ExpectedConfVersion: &expected,
+	})
+	if err != nil {
+		return err
+	}
+	if !reply.Accepted {
+		return fmt.Errorf("leader transfer rejected: %s", reply.Reason)
 	}
 	return nil
 }

@@ -636,8 +636,9 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 		return
 	}
 	blocked[leader].Store(true)
-	if health(leader, "live") != 200 || health(leader, "ready") != 503 {
-		t.Fatal("partition must fail readiness, not liveness")
+	liveCode, readyCode := health(leader, "live"), health(leader, "ready")
+	if liveCode != 200 || readyCode != 503 {
+		t.Fatalf("partition must fail readiness, not liveness: live=%d ready=%d", liveCode, readyCode)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	minority, minorityErr := nodes[leader].client.UpsertApp(ctx, &pb.UpsertAppRequest{Token: adminToken, ExpectedVersion: 3, App: &pb.AppResource{Id: "app", Backends: []string{aAddr}}})
@@ -881,6 +882,31 @@ func testServerProcessesRealPolicyConsensus(t *testing.T, expandToFive bool, sec
 				t.Fatalf("expanded node %d v3 data plane failed", id)
 			}
 		}
+		// 真实 RPC 转移：先让最高序号 voter 成为 Leader，再转移到保留节点。
+		// accepted 只代表请求受理；必须等待重新发现的 Leader 才能开始缩容。
+		transferTo := func(target uint64) {
+			current := findLeader()
+			if current == target {
+				return
+			}
+			eventually(t, "leader transfer RPC not accepted", func() bool {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				view, err := nodes[current].status.GetMembership(ctx, &pb.ClusterMembershipRequest{Token: adminToken})
+				if err != nil {
+					return false
+				}
+				bad, err := nodes[current].status.TransferLeader(ctx, &pb.ClusterTransferRequest{Token: "invalid-admin-token", ExpectedLeader: current, TargetId: target, ExpectedConfVersion: view.ConfVersion})
+				if err == nil && bad.Accepted {
+					t.Fatal("anonymous transfer accepted")
+				}
+				reply, err := nodes[current].status.TransferLeader(ctx, &pb.ClusterTransferRequest{Token: adminToken, ExpectedLeader: current, TargetId: target, ExpectedConfVersion: view.ConfVersion})
+				return err == nil && reply.Accepted
+			})
+			eventually(t, "leadership did not transfer", func() bool { return findLeader() == target })
+		}
+		transferTo(5)
+		transferTo(1)
 		// Scale down through committed removal BEFORE stopping the Pods. If an
 		// expanded voter is leader, the same API must also trigger failover.
 		for _, id := range []uint64{5, 4} {

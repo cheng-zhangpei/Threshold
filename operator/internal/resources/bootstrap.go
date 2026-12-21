@@ -34,7 +34,7 @@ func buildWithLayout(cr *unstructured.Unstructured, source *core.ConfigMap, coun
 		}
 		return Build(c)
 	}
-	// 复用已有校验，再给镜像/存储/凭据等错误提前返回，不访问外部系统。
+	// 复用已有校验，再给镜像/存储/凭据等错误提前返回
 	if _, err := builder(cr); err != nil {
 		return nil, err
 	}

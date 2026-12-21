@@ -20,6 +20,13 @@ type versionServer struct {
 	reads, writes atomic.Int32
 }
 
+func (s *versionServer) TransferLeader(_ context.Context, r *pb.ClusterTransferRequest) (*pb.ClusterTransferResponse, error) {
+	if r.Token != "test-token" || r.ExpectedLeader != 1 || r.TargetId != 2 || r.ExpectedConfVersion == nil || *r.ExpectedConfVersion != 11 {
+		return &pb.ClusterTransferResponse{Reason: "invalid transfer preconditions"}, nil
+	}
+	return &pb.ClusterTransferResponse{Accepted: true}, nil
+}
+
 func (s *versionServer) GetMembership(context.Context, *pb.ClusterMembershipRequest) (*pb.ClusterMembershipResponse, error) {
 	s.reads.Add(1)
 	v := uint64(10)
@@ -70,5 +77,11 @@ func TestMembershipConflictRefreshesInsteadOfBlindRetry(t *testing.T) {
 	}
 	if err := s.Change(ctx, "same-action", lifecycle.Add, 4, "peer:7001", view.ConfVersion); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.Transfer(ctx, 1, 2, 11); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Transfer(ctx, 1, 2, 10); err == nil {
+		t.Fatal("stale transfer accepted")
 	}
 }

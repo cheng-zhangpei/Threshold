@@ -1,0 +1,4 @@
+# 只匹配这个 Linux UID 创建的、到 127.0.0.1:18080 的 IPv4 TCP 新连接。
+app_uid: 1000
+target_port: 18080
+proxy_port: 15001

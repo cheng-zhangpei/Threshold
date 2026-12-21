@@ -1,0 +1,5 @@
+FROM scratch
+COPY threshold-controlplane /usr/local/bin/threshold-controlplane
+USER 10001:10001
+EXPOSE 9443 9444
+ENTRYPOINT ["/usr/local/bin/threshold-controlplane"]

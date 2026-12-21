@@ -37,6 +37,14 @@ func (f *fakeControl) ConnectMembership(context.Context, *unstructured.Unstructu
 }
 func (f *fakeControl) View(context.Context) (View, error) { return f.view, nil }
 func (f *fakeControl) Close() error                       { return nil }
+func (f *fakeControl) Transfer(_ context.Context, leader, target, version uint64) error {
+	if f.view.Leader != leader || f.view.ConfVersion != version {
+		return fmt.Errorf("stale transfer")
+	}
+	f.events = append(f.events, fmt.Sprintf("transfer:%d", target))
+	f.view.Leader = target
+	return nil
+}
 func (f *fakeControl) Change(_ context.Context, request, action string, id uint64, endpoint string, expected uint64) error {
 	if expected != f.view.ConfVersion {
 		return Pending{"membership version changed"}
@@ -132,6 +140,13 @@ func (w *fakeWriter) EnsureLayout(ctx context.Context, cr *unstructured.Unstruct
 			continue
 		}
 		pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": name, "namespace": "demo"}, "status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}}}
+		pvcName := fmt.Sprintf("data-threshold-%d", i)
+		if _, err := w.client.Resource(claimResource).Namespace("demo").Get(ctx, pvcName, metav1.GetOptions{}); err != nil {
+			pvc := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": pvcName, "namespace": "demo", "uid": fmt.Sprintf("pvc-%d", i), "labels": map[string]any{"threshold.io/cluster-uid": string(cr.GetUID())}}, "spec": map[string]any{"volumeName": fmt.Sprintf("pv-%d", i)}}}
+			if _, err := w.client.Resource(claimResource).Namespace("demo").Create(ctx, pvc, metav1.CreateOptions{}); err != nil {
+				return err
+			}
+		}
 		yes := true
 		pod.SetOwnerReferences([]metav1.OwnerReference{{UID: "sts-uid", Controller: &yes}})
 		if _, e := w.client.Resource(podResource).Namespace("demo").Update(ctx, pod, metav1.UpdateOptions{}); e != nil {
@@ -184,6 +199,7 @@ func fixture(t *testing.T) (*Reconciler, *fakeControl, *fakeWriter, *unstructure
 	cm := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "threshold-config", "namespace": "demo"}}}
 	client := fake.NewSimpleDynamicClient(runtime.NewScheme(), cr, sts, tlsSecret(t), children[0].Desired, children[1].Desired, cm)
 	control := &fakeControl{view: voters(1, 2, 3)}
+	control.view.Leader = 1
 	writer := &fakeWriter{client: client, control: control, count: 3}
 	if e = writer.EnsureLayout(context.Background(), cr, children); e != nil {
 		t.Fatal(e)

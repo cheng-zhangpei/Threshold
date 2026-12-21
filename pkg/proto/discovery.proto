@@ -1,0 +1,19 @@
+syntax = "proto3";
+package threshold;
+option go_package = "Threshold/pkg/proto/pb";
+
+// 每个服务实例绑定一个集群，客户端不能在请求中切换管理域。
+service GatewayDiscovery {
+  rpc Watch(WatchGatewaysRequest) returns (stream GatewaySnapshot);
+}
+message WatchGatewaysRequest {}
+message GatewayEndpoint {
+  uint64 member_id = 1;
+  string address = 2;
+}
+// 每条消息都是完整状态。空列表表示撤回全部入口。
+message GatewaySnapshot {
+  string epoch = 1;
+  uint64 version = 2;
+  repeated GatewayEndpoint endpoints = 3;
+}

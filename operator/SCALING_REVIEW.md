@@ -20,7 +20,7 @@
 
 ## 缩容与反向变更
 
-从 5 改为 3 时，先检查准备保留的 Pod 都 Ready，再提交最高序号成员 remove。下一轮确认成员已经移除，才把 StatefulSet 从 5 减到 4。等待最高序号 Pod 实际消失后，缩短 status 中的映射，再处理另一个成员。Operator 没有 Pod/PVC delete 权限；Pod 减少由 StatefulSet 控制器落实。
+从 5 改为 3 时，先检查准备保留的 Pod 都 Ready，将最高序号成员的退役意图和 PVC UID 持久化，再提交 remove。如果该成员是 Leader，先持久化转移目标，再请求领导权转移；RPC accepted 不是完成，必须重新读取已验证 Leader 的成员视图，确认领导权已转到保留成员才能 remove。下一轮确认成员已移除并记录检查点，才把 StatefulSet 从 5 减到 4。等待最高序号 Pod 实际消失后，再记录检查点、缩短身份映射并完成退役。Operator 没有 Pod/PVC delete 权限；Pod 减少由 StatefulSet 控制器落实。
 
 用户在扩容途中改回 3 时，未提交的身份计划可以取消；已经登记的 learner 必须先 remove，再降低 Pod 数。缩容途中重新扩容时，也要等待退役 Pod 消失，不能把仍在终止的旧进程当成新成员。
 
@@ -34,7 +34,25 @@ Writer 只生成、核验、提交 Kubernetes 对象。runtimepolicy 管动态 A
 
 ## 可恢复性与安全门槛
 
-status 只保存身份映射，不把“RPC 返回成功”当作唯一进度证据。每轮从 Leader 读取实际成员、learner、日志进度和退役 ID，重新推导下一步。请求 ID 由 CR UID、成员 ID、动作生成，同一生命周期重试可以复用 Raft receipt。响应丢失、Leader 改变、Operator 重启时重新观察，不盲目重发一整组步骤。
+status 保存身份映射、PVC 实例绑定和持久化退役意图，不把“RPC 返回成功”当作唯一进度证据。有未完成退役时优先恢复该操作，再按新 spec 决策；阶段不是无条件重放指令，每次仍核对实时 PVC/StatefulSet/Pod 和 Leader 成员视图。请求 ID 由 CR UID、成员 ID、动作生成，同一生命周期重试可以复用 Raft receipt。响应丢失、Leader 改变、Operator 重启时重新观察，不盲目重发一整组步骤。
+
+### 退役 write-ahead intent 与卷实例（2026-12-09）
+
+`status.membership.volumes` 按 Pod ordinal 保存 PVC 名称、UID 和绑定 PV 名称。CR UID 标签只识别集群归属，不能区别同名 PVC 的两次创建。首次观察后写入绑定，后续发现 PVC 缺失、删除中、UID 替换或已记录的 PV 改变时停止自动推进，不接管替换卷。Writer 在提交资源之前还会实时核对这些绑定，避免缓存中的旧 UID 放过替换。
+
+`status.membership.retirement` 是有界的持久化操作记录，不是另一个本地 WAL 文件，也不替代 Raft 的 WAL。记录 operationID、CR/StatefulSet UID、成员 ID、ordinal、原身份布局、卷 UID/PV、发起 generation、转移目标和阶段。它只保留当前/最近一次退役，已完成成员历史仍由 Raft 的退役 ID 墓碑承担。
+
+阶段依次为 Prepared、必要时 Transferring、MemberRemoved、PodStopped、Retained。Prepared 在任何移除动作前落盘；转移目标也先落盘。MemberRemoved 只在查询确认成员已移除且有退役墓碑后记录，它同时授权后续工作负载缩容。PodStopped 在实时确认旧 Pod 消失后记录，随后释放旧身份映射；即使映射写入成功但响应丢失，也能识别已缩短布局继续完成。每次 status patch 携带父对象 UID/resourceVersion，写失败立即结束本轮，不执行后续副作用。
+
+退役一旦开始，即使用户把目标副本数改回去，也先完成旧成员退役，再为同一 ordinal 分配新的 Raft ID。保留卷 UID 不变，新成员使用其独立 member-ID 数据目录。不把新 generation 当成撤销已提交退役的依据，也不靠 PVC 名称推断执行进度。
+
+当前策略是 Retain：不自动删除 PVC，不自动换卷。未来若添加删卷/换卷，必须增加独立阶段、目标 UID、带 UID 前置条件的删除，以及对原 UID 确实消失的确认；不能直接把 Retained 改成“删名字”。本次并未开放这些破坏性运维接口。
+
+领导权转移由 ClusterControl.TransferLeader → Node.TransferControlLeader → Group.TransferLeadership 进入真实 etcd/raft。服务端核验当前 Leader、成员配置版本、没有待处理 ConfChange，以及目标是活跃且追平的 voter。无法安全转移时等待/重试，不在 Operator 中回退成直接移除 Leader。该 RPC 受现有管理员认证保护。
+
+这不是 Kubernetes/Raft/CSI 的跨系统事务。管理员强制改 status、手动删卷或存储系统丢失数据不能由检查点自动修复；检测到实例不一致时停止并要求人工恢复。依然要求一个可写 Operator，不把此日志当作多 Operator leader election 的替代。
+
+Review 路径：`internal/lifecycle/reconcile.go` 接入恢复优先级；`journal.go` 定义检查点与退役执行；`internal/resources/ensure.go` 核对卷实例；`internal/runtimepolicy/grpc.go` 发送转移 RPC；根模块 `server/consensus/transfer.go` 驱动真实 Raft。CRD 中的 status schema 必须一并升级，否则 API Server 会裁剪新字段。
 
 每次写入前检查父资源 UID、generation、删除状态；status 使用 resourceVersion 进行 CAS。Kubernetes 与 Raft 仍不是原子事务，检查后声明也可能改变，下一轮继续收敛。本版要求一个可写 Operator 实例，没有 leader election、分布式事务或成员调度锁。
 

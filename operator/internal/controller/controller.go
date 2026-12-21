@@ -85,13 +85,18 @@ func NewWithWriter(client dynamic.Interface, namespace string, logger *log.Logge
 	if len(validation.IsDNS1123Label(namespace)) != 0 {
 		return nil, fmt.Errorf("explicit valid namespace required")
 	}
-	observed := dynamicinformer.NewFilteredDynamicInformer(client, Resource, namespace, 0, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, nil)
+	observed :=
+		dynamicinformer.NewFilteredDynamicInformer(client, Resource, namespace, 0, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, nil)
 	informer := observed.Informer()
+	// 把Informer放到Controller里面去
 	c := &Controller{
 		namespace: namespace, logger: logger, informer: informer, lister: observed.Lister(), writer: writer,
 		queue: workqueue.NewTypedRateLimitingQueue(workqueue.NewTypedItemExponentialFailureRateLimiter[string](100*time.Millisecond, 30*time.Second)),
 	}
+	// 这里的处理函数是，拿到事件如何更新自己CR的缓存
+	// 更新资源缓存在operator的informer内部已经被简化了
 	_, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		// 我们只要注册怎么将事件放到后面的queue里面就好了
 		AddFunc: c.enqueue,
 		UpdateFunc: func(old, current any) {
 			a, aok := old.(*unstructured.Unstructured)
@@ -215,16 +220,19 @@ func (c *Controller) reconcile(ctx context.Context, key string) error {
 		c.logger.Printf("[operator] observed deletion: key=%s action=none", key)
 		return nil
 	}
+	// 观测模式
 	if c.writer == nil && c.runtime == nil && c.lifecycle == nil {
 		c.logger.Printf("[operator] observed cluster: key=%s generation=%d resource_version=%s action=none", key, obj.GetGeneration(), obj.GetResourceVersion())
 		return nil
 	}
 	if c.runtime == nil {
+		// 虽然可以启动实例，但是因为operator没有配置证书没法访问集群
 		apps, _, err := unstructured.NestedSlice(obj.Object, "spec", "runtime", "apps")
 		if err != nil || len(apps) > 0 {
 			return fmt.Errorf("CR 声明了动态 App，但本实例未配置 -runtime-credentials")
 		}
 	}
+	// 如果有开启协调者会走到协调者负责的协调循环
 	if c.lifecycle != nil {
 		if err := c.lifecycle.Reconcile(ctx, obj); err != nil {
 			return err
@@ -237,6 +245,7 @@ func (c *Controller) reconcile(ctx context.Context, key string) error {
 		c.queue.AddAfter(key, 30*time.Second)
 		return nil
 	}
+	// 虽然不能改变K8S的资源但是网关的配置依然是需要reconcile的
 	if c.writer == nil {
 		if err := c.runtime.Reconcile(ctx, obj); err != nil {
 			return err
@@ -245,6 +254,7 @@ func (c *Controller) reconcile(ctx context.Context, key string) error {
 		c.queue.AddAfter(key, 30*time.Second)
 		return nil
 	}
+	// ====================后面这条路径是不进行membership的路径=======================
 	// CR 从缓存读取；公共配置由 Prepare 读取并派生三份节点 YAML。
 	// 生成 ConfigMap 与工作负载属于期望状态，Ensure 才提交资源修改。
 	desired, err := c.writer.Prepare(ctx, obj)

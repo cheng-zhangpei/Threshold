@@ -19,9 +19,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ClusterControl_GetStatus_FullMethodName     = "/threshold.ClusterControl/GetStatus"
-	ClusterControl_ChangeMember_FullMethodName  = "/threshold.ClusterControl/ChangeMember"
-	ClusterControl_GetMembership_FullMethodName = "/threshold.ClusterControl/GetMembership"
+	ClusterControl_GetStatus_FullMethodName      = "/threshold.ClusterControl/GetStatus"
+	ClusterControl_ChangeMember_FullMethodName   = "/threshold.ClusterControl/ChangeMember"
+	ClusterControl_GetMembership_FullMethodName  = "/threshold.ClusterControl/GetMembership"
+	ClusterControl_TransferLeader_FullMethodName = "/threshold.ClusterControl/TransferLeader"
 )
 
 // ClusterControlClient is the client API for ClusterControl service.
@@ -35,6 +36,8 @@ type ClusterControlClient interface {
 	ChangeMember(ctx context.Context, in *ClusterMemberRequest, opts ...grpc.CallOption) (*ClusterMemberResponse, error)
 	// 管理员查询当前 Leader 的成员视图，供 Operator 分阶段编排使用。
 	GetMembership(ctx context.Context, in *ClusterMembershipRequest, opts ...grpc.CallOption) (*ClusterMembershipResponse, error)
+	// 接受转移请求不等于已完成；调用方必须重新发现 Leader。
+	TransferLeader(ctx context.Context, in *ClusterTransferRequest, opts ...grpc.CallOption) (*ClusterTransferResponse, error)
 }
 
 type clusterControlClient struct {
@@ -75,6 +78,16 @@ func (c *clusterControlClient) GetMembership(ctx context.Context, in *ClusterMem
 	return out, nil
 }
 
+func (c *clusterControlClient) TransferLeader(ctx context.Context, in *ClusterTransferRequest, opts ...grpc.CallOption) (*ClusterTransferResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClusterTransferResponse)
+	err := c.cc.Invoke(ctx, ClusterControl_TransferLeader_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ClusterControlServer is the server API for ClusterControl service.
 // All implementations must embed UnimplementedClusterControlServer
 // for forward compatibility.
@@ -86,6 +99,8 @@ type ClusterControlServer interface {
 	ChangeMember(context.Context, *ClusterMemberRequest) (*ClusterMemberResponse, error)
 	// 管理员查询当前 Leader 的成员视图，供 Operator 分阶段编排使用。
 	GetMembership(context.Context, *ClusterMembershipRequest) (*ClusterMembershipResponse, error)
+	// 接受转移请求不等于已完成；调用方必须重新发现 Leader。
+	TransferLeader(context.Context, *ClusterTransferRequest) (*ClusterTransferResponse, error)
 	mustEmbedUnimplementedClusterControlServer()
 }
 
@@ -104,6 +119,9 @@ func (UnimplementedClusterControlServer) ChangeMember(context.Context, *ClusterM
 }
 func (UnimplementedClusterControlServer) GetMembership(context.Context, *ClusterMembershipRequest) (*ClusterMembershipResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetMembership not implemented")
+}
+func (UnimplementedClusterControlServer) TransferLeader(context.Context, *ClusterTransferRequest) (*ClusterTransferResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method TransferLeader not implemented")
 }
 func (UnimplementedClusterControlServer) mustEmbedUnimplementedClusterControlServer() {}
 func (UnimplementedClusterControlServer) testEmbeddedByValue()                        {}
@@ -180,6 +198,24 @@ func _ClusterControl_GetMembership_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ClusterControl_TransferLeader_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClusterTransferRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).TransferLeader(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_TransferLeader_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).TransferLeader(ctx, req.(*ClusterTransferRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ClusterControl_ServiceDesc is the grpc.ServiceDesc for ClusterControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -198,6 +234,10 @@ var ClusterControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetMembership",
 			Handler:    _ClusterControl_GetMembership_Handler,
+		},
+		{
+			MethodName: "TransferLeader",
+			Handler:    _ClusterControl_TransferLeader_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

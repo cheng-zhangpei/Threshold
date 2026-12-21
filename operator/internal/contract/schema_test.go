@@ -14,7 +14,7 @@ type schema struct {
 	Type       string            `json:"type"`
 	Pattern    string            `json:"pattern"`
 	Required   []string          `json:"required"`
-	Enum       []int             `json:"enum"`
+	Enum       []any             `json:"enum"`
 	Default    int               `json:"default"`
 	Properties map[string]schema `json:"properties"`
 }
@@ -79,12 +79,16 @@ func TestSchemaBoundaries(t *testing.T) {
 		}
 	}
 	walk(root)
+	membership := root.Properties["status"].Properties["membership"]
+	if membership.Properties["volumes"].Type != "object" || membership.Properties["retirement"].Properties["volume"].Properties["uid"].Type != "string" || len(membership.Properties["retirement"].Properties["stage"].Enum) != 5 {
+		t.Fatal("durable storage identity and retirement checkpoints must survive status pruning")
+	}
 	spec := root.Properties["spec"]
 	if len(spec.Properties) != 7 || spec.Properties["runtime"].Properties["apps"].Type != "array" {
 		t.Fatal("deployment contract plus explicit runtime App declaration required")
 	}
 	r := spec.Properties["replicas"]
-	if r.Default != 3 || len(r.Enum) != 4 || r.Enum[0] != 3 || r.Enum[3] != 9 {
+	if r.Default != 3 || len(r.Enum) != 4 || r.Enum[0] != float64(3) || r.Enum[3] != float64(9) {
 		t.Fatal("bounded odd target voters required")
 	}
 	for _, name := range []string{"configMapName", "tlsSecretName", "credentialsSecretName"} {

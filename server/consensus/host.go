@@ -456,7 +456,7 @@ func (h *Host) refreshPeers() error {
 		}
 		h.peers[id] = addr
 		if id != h.group.cfg.ID && h.queues[id] == nil {
-			q := make(chan delivery, 64)
+			q := make(chan delivery, 64) // 只有发现新的peer的时候才会做这一轮的刷新
 			h.queues[id] = q
 			h.wg.Add(1)
 			go h.sender(id, q)

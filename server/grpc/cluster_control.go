@@ -14,6 +14,23 @@ type clusterControl struct {
 	handler *Handler
 }
 
+func (s *clusterControl) TransferLeader(ctx context.Context, r *pb.ClusterTransferRequest) (*pb.ClusterTransferResponse, error) {
+	h := s.handler
+	if err := h.validateAdminToken(r.Token); err != nil {
+		return &pb.ClusterTransferResponse{Reason: err.Error()}, nil
+	}
+	if h.cluster == nil || r.ExpectedConfVersion == nil {
+		return &pb.ClusterTransferResponse{Reason: "cluster and expected_conf_version required"}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := h.controlNode.TransferControlLeader(r.ExpectedLeader, r.TargetId, *r.ExpectedConfVersion); err != nil {
+		return &pb.ClusterTransferResponse{Reason: err.Error()}, nil
+	}
+	return &pb.ClusterTransferResponse{Accepted: true}, nil
+}
+
 func (s *clusterControl) GetStatus(ctx context.Context, r *pb.ClusterStatusRequest) (*pb.ClusterStatusResponse, error) {
 	if s.handler.cluster == nil {
 		return &pb.ClusterStatusResponse{}, nil

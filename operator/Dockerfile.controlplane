@@ -1,0 +1,15 @@
+FROM golang:1.25.10-bookworm AS build
+WORKDIR /src/operator
+COPY go.mod go.sum /src/
+COPY pkg/proto/pb/ /src/pkg/proto/pb/
+COPY controlplane/ /src/controlplane/
+COPY operator/go.mod operator/go.sum ./
+COPY operator/internal/kubeaccess/ ./internal/kubeaccess/
+COPY operator/discovery/ ./discovery/
+COPY operator/cmd/controlplane/ ./cmd/controlplane/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/threshold-controlplane ./cmd/controlplane
+FROM scratch
+COPY --from=build /out/threshold-controlplane /usr/local/bin/threshold-controlplane
+USER 10001:10001
+EXPOSE 9443 9444
+ENTRYPOINT ["/usr/local/bin/threshold-controlplane"]

@@ -47,10 +47,54 @@ spec:
                 membership:
                   type: object
                   properties:
+                    endpoints:
+                      type: array
+                      maxItems: 9
+                      description: Ready Mode3 voters for in-cluster discovery. Missing means unpublished; empty means no eligible endpoints.
+                      items:
+                        type: object
+                        required: [memberID, address]
+                        properties:
+                          memberID: {type: string, pattern: '^[1-9][0-9]*$'}
+                          address: {type: string, minLength: 1, maxLength: 260}
                     ids:
                       type: array
                       maxItems: 9
                       items: {type: string, pattern: '^[1-9][0-9]*$'}
+                    volumes:
+                      type: object
+                      maxProperties: 9
+                      additionalProperties:
+                        type: object
+                        required: [name, uid, volumeName]
+                        properties:
+                          name: {type: string}
+                          uid: {type: string, minLength: 1}
+                          volumeName: {type: string}
+                    retirement:
+                      type: object
+                      description: Durable write-ahead retirement intent. Never erase an unfinished operation to bypass recovery checks.
+                      required: [operationID, clusterUID, statefulSetUID, memberID, ordinal, identityLayout, volume, stage, transferTarget, generation]
+                      properties:
+                        operationID: {type: string, minLength: 1}
+                        clusterUID: {type: string, minLength: 1}
+                        statefulSetUID: {type: string, minLength: 1}
+                        memberID: {type: string, pattern: '^[1-9][0-9]*$'}
+                        ordinal: {type: integer, minimum: 3, maximum: 8}
+                        identityLayout:
+                          type: array
+                          maxItems: 9
+                          items: {type: string, pattern: '^[1-9][0-9]*$'}
+                        volume:
+                          type: object
+                          required: [name, uid, volumeName]
+                          properties:
+                            name: {type: string, minLength: 1}
+                            uid: {type: string}
+                            volumeName: {type: string}
+                        stage: {type: string, enum: [Prepared, Transferring, MemberRemoved, PodStopped, Retained]}
+                        transferTarget: {type: string}
+                        generation: {type: integer, format: int64}
             spec:
               type: object
               required:

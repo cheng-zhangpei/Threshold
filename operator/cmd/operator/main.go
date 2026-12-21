@@ -29,11 +29,16 @@ func main() {
 	apply := flag.Bool("apply", false, "enable resource writes; run only one writable instance")
 	runtimeRoot := flag.String("runtime-credentials", "", "显式启用动态 App 协调；凭据根目录，支持配合 -apply 或仅管理运行中策略")
 	membership := flag.Bool("membership", false, "逐成员协调 Raft 与 Pod；必须同时配置 -apply 和 -runtime-credentials")
+	discover := flag.Bool("publish-endpoints", false, "发布集群内 Mode3 地址到 CR status；需要 -membership 和新版 CRD")
 	flag.Parse()
+	if *discover && !*membership {
+		log.Fatal("-publish-endpoints requires -membership")
+	}
 	logger := log.New(os.Stdout, "", log.LstdFlags)
 	if *membership && (!*apply || *runtimeRoot == "") {
 		logger.Fatal("[operator] membership requires -apply and -runtime-credentials")
 	}
+	// 这个加载的是授权文件
 	cfg, err := kubeaccess.LoadOperator(*path, *inCluster)
 	if err != nil {
 		logger.Fatalf("[operator] config: %v", err)
@@ -50,6 +55,7 @@ func main() {
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	defer hc.CloseIdleConnections()
+	// 这就是访问K8S集群的client
 	client, err := dynamic.NewForConfigAndClient(cfg, hc)
 	if err != nil {
 		logger.Fatal("[operator] cannot create Kubernetes client")
@@ -59,6 +65,7 @@ func main() {
 	var resourceWriter *resources.Writer
 	var observed *observation.Cache
 	mode := "observe-only"
+	// 只有apply模式下我们才可以真正意义上在后面去build资源
 	if *apply {
 		observed = observation.New(client, *namespace)
 		resourceWriter = resources.NewWriter(client)
@@ -66,6 +73,7 @@ func main() {
 		writer = resourceWriter
 		mode = "manage-resources"
 	}
+	// policy 是实际的协调者
 	var policy controller.RuntimeReconciler
 	if *runtimeRoot != "" {
 		policy = &runtimepolicy.Reconciler{Client: client, Connector: &runtimepolicy.GRPCConnector{Root: *runtimeRoot}}
@@ -77,7 +85,8 @@ func main() {
 	}
 	c, err := controller.NewWithRuntime(client, *namespace, logger, writer, policy)
 	if *membership {
-		coordinator := &lifecycle.Reconciler{Client: client, Observed: observed, Writer: resourceWriter, Connector: &runtimepolicy.GRPCConnector{Root: *runtimeRoot}}
+		// 这是如果开启协调器的选项
+		coordinator := &lifecycle.Reconciler{Client: client, Observed: observed, Writer: resourceWriter, Connector: &runtimepolicy.GRPCConnector{Root: *runtimeRoot}, PublishEndpoints: *discover}
 		c, err = controller.NewWithCoordinator(client, *namespace, logger, coordinator, policy)
 		mode = "coordinate-members-and-runtime"
 	}

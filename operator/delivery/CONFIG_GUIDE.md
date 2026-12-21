@@ -2,6 +2,8 @@
 
 > 版本边界：本指南的编号 manifests 命令面向生成后的交付包，历史配套为 Operator 20261009-control-v4 / Server 20261009-control-v2。当前源码部署入口见[中文](../../doc/USAGE.zh-CN.md) / [English](../../doc/USAGE.en.md)。不要将新版 adminctl/Operator 与旧 Server 混用执行成员变更；旧打包脚本不自动生成最新配套版本。下文新增缓存权限说明只适用于新版源码。
 
+> 2026-12-09 源码新增缩容 Leader 转移、PVC UID 绑定和 CR status 退役日志。必须先暂停成员运维并升级所有 Server，再更新 CRD，最后升级 Operator；旧镜像/旧 ZIP 不包含此次能力。不要清空 `status.membership.retirement` 或 `volumes` 绕过异常；当前只保留卷，不自动删卷或换卷。详见 [设计与 review 路径](../SCALING_REVIEW.md)及[本地验证边界](../RETIREMENT_TEST_REPORT_20261209.md)。
+
 　　本指南用于新装一个 `threshold-system/threshold` 集群；初始三个 voter，随后可逐步扩到五个。集群名、命名空间、证书 SAN、挂载路径和 Token 目录相互关联，初次使用请保留这两个名称。使用任意自己的业务后端替换 demo 后端即可，不需要手填 Pod IP、Raft ID 或各节点 YAML。
 
 ## 1. 启动需要哪些东西

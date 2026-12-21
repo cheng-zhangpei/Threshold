@@ -166,6 +166,7 @@ func (c *Cluster) materialize() (uint64, error) {
 	}
 	mode := parsed.SecurityRuntime.ClusterSecurity.EffectiveMode()
 	if c.versions["runtime"] != runtime.Version {
+		// 这里是我们的runtime发布的地方
 		if err := c.Runtime.InstallCommitted(c.ctx, storage.VersionedValue{Version: runtime.Version, Value: runtime.Value}); err != nil {
 			return 0, err
 		}

@@ -20,6 +20,8 @@ func (n *Node) MutateControl(ctx context.Context, command consensus.Command) (co
 	if n.controlPlane == nil {
 		return consensus.Result{}, ErrConsensusDisabled
 	}
+	// 本质上我要改变控制面板的状态，这里我们就要调用Propose将msg往raft状态机送。
+	// 这一步是同步的，也就是控制面板会停在这里知道Propose返回。
 	return n.controlPlane.Propose(ctx, command)
 }
 
@@ -54,4 +56,11 @@ func (n *Node) ChangeControlMemberAt(ctx context.Context, requestID string, kind
 		return consensus.Result{}, ErrConsensusDisabled
 	}
 	return n.controlPlane.ChangeMemberAt(ctx, requestID, kind, memberID, expected, endpoint)
+}
+
+func (n *Node) TransferControlLeader(expectedLeader, target, expectedVersion uint64) error {
+	if n.controlPlane == nil {
+		return ErrConsensusDisabled
+	}
+	return n.controlPlane.TransferLeadership(expectedLeader, target, expectedVersion)
 }

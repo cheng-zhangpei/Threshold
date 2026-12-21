@@ -98,8 +98,15 @@ func (w *Writer) ensure(ctx context.Context, cr *unstructured.Unstructured, desi
 	}
 	for i := 0; i < count; i++ {
 		pvcName := fmt.Sprintf("data-%s-%d", cr.GetName(), i)
+		binding, recorded, readErr := unstructured.NestedMap(parent.Object, "status", "membership", "volumes", fmt.Sprint(i))
+		if readErr != nil {
+			return readErr
+		}
 		pvc, err := w.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).Namespace(ns).Get(ctx, pvcName, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
+			if recorded {
+				return fmt.Errorf("recorded PVC %s is missing; explicit recovery required", pvcName)
+			}
 			continue
 		}
 		if err != nil {
@@ -108,6 +115,12 @@ func (w *Writer) ensure(ctx context.Context, cr *unstructured.Unstructured, desi
 		// 给不同的pvc打上标签（用cluster-uid去区分集群，反正pvc串台）
 		if pvc.GetLabels()["threshold.io/cluster-uid"] != string(cr.GetUID()) {
 			return fmt.Errorf("retained PVC %s belongs to a different cluster incarnation", pvcName)
+		}
+		// 标签可以复制，UID 才区分同名 PVC 的两次创建。检查当前 API 对象，
+		// 不能依赖用于决策的缓存，也不能在发现替换后直接创建/复用新卷。
+		pv, _, _ := unstructured.NestedString(pvc.Object, "spec", "volumeName")
+		if pvc.GetDeletionTimestamp() != nil || recorded && (binding["name"] != pvcName || binding["uid"] != string(pvc.GetUID()) || binding["volumeName"] != "" && binding["volumeName"] != pv) {
+			return fmt.Errorf("recorded PVC %s instance changed or is deleting", pvcName)
 		}
 	}
 	// 写入前先检查全部子资源。已知某个资源归属错误或要求不可变字段迁移时，

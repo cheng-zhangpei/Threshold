@@ -9,6 +9,8 @@ service ClusterControl {
   rpc ChangeMember(ClusterMemberRequest) returns (ClusterMemberResponse);
   // 管理员查询当前 Leader 的成员视图，供 Operator 分阶段编排使用。
   rpc GetMembership(ClusterMembershipRequest) returns (ClusterMembershipResponse);
+  // 接受转移请求不等于已完成；调用方必须重新发现 Leader。
+  rpc TransferLeader(ClusterTransferRequest) returns (ClusterTransferResponse);
 }
 message ClusterStatusRequest {}
 message ClusterStatusResponse {
@@ -50,4 +52,14 @@ message ClusterMembershipResponse {
   repeated ClusterMemberInfo members = 4;
   repeated uint64 retired_ids = 5;
   optional uint64 conf_version = 6; // presence 用于拒绝不支持版本校验的旧服务端
+}
+message ClusterTransferRequest {
+  string token = 1;
+  uint64 expected_leader = 2;
+  uint64 target_id = 3;
+  optional uint64 expected_conf_version = 4;
+}
+message ClusterTransferResponse {
+  bool accepted = 1;
+  string reason = 2;
 }

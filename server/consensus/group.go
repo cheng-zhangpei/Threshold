@@ -552,10 +552,12 @@ func (g *Group) Propose(ctx context.Context, c Command) (Result, error) {
 		}
 		return r, nil
 	}
+	// 这里现拦截一层，不要让不是leader的往下走
 	if g.raw.BasicStatus().RaftState != raft.StateLeader {
 		g.mu.Unlock()
 		return Result{}, ErrNotLeader
 	}
+	// 这就是msg传递的核心了，前面都是编码的问题
 	err = g.raw.Propose(raw)
 	if err == nil {
 		err = g.readyLocked()
@@ -707,6 +709,7 @@ func (g *Group) changeMember(ctx context.Context, requestID string, kind pb.Conf
 		}
 	}
 	g.pendingChange = true
+	// 前面处理了非常多的边界情况，这里才是真正进入rawNode
 	err = g.raw.ProposeConfChange(cc)
 	if err == nil {
 		err = g.readyLocked()

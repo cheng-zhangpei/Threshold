@@ -1,0 +1,12 @@
+**
+!go.mod
+!go.sum
+!operator/go.mod
+!operator/go.sum
+!operator/internal/kubeaccess/*.go
+!operator/discovery/*.go
+!operator/cmd/controlplane/*.go
+!controlplane/discovery/*.go
+!controlplane/management/*.go
+!pkg/proto/pb/*.go
+**/*_test.go

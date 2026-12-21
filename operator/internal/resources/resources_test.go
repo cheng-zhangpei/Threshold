@@ -345,7 +345,7 @@ func TestEnsureCreateRepeatAndImageChange(t *testing.T) {
 }
 
 func TestEnsureRefusesForeignAndStaleIdentity(t *testing.T) {
-	for _, scenario := range []string{"foreign", "stale-parent", "deleting-parent", "old-pvc", "resize", "pod-count"} {
+	for _, scenario := range []string{"foreign", "stale-parent", "deleting-parent", "old-pvc", "replacement-pvc", "missing-recorded-pvc", "resize", "pod-count"} {
 		t.Run(scenario, func(t *testing.T) {
 			cr := testCluster()
 			live := cr.DeepCopy()
@@ -363,6 +363,11 @@ func TestEnsureRefusesForeignAndStaleIdentity(t *testing.T) {
 				live.SetDeletionTimestamp(&now)
 			case "old-pvc":
 				extra = append(extra, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": "data-threshold-0", "namespace": "demo", "labels": map[string]any{"threshold.io/cluster-uid": "old-incarnation"}}}})
+			case "replacement-pvc", "missing-recorded-pvc":
+				_ = unstructured.SetNestedMap(live.Object, map[string]any{"name": "data-threshold-0", "uid": "original-pvc", "volumeName": "pv-0"}, "status", "membership", "volumes", "0")
+				if scenario == "replacement-pvc" {
+					extra = append(extra, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": "data-threshold-0", "namespace": "demo", "uid": "replacement-pvc", "labels": map[string]any{"threshold.io/cluster-uid": string(cr.GetUID())}}, "spec": map[string]any{"volumeName": "pv-0"}}})
+				}
 			case "resize":
 				old := desired[2].Desired.DeepCopy()
 				extra = append(extra, old)

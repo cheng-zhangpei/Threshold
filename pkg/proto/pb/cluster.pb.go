@@ -498,6 +498,126 @@ func (x *ClusterMembershipResponse) GetConfVersion() uint64 {
 	return 0
 }
 
+type ClusterTransferRequest struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Token               string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	ExpectedLeader      uint64                 `protobuf:"varint,2,opt,name=expected_leader,json=expectedLeader,proto3" json:"expected_leader,omitempty"`
+	TargetId            uint64                 `protobuf:"varint,3,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
+	ExpectedConfVersion *uint64                `protobuf:"varint,4,opt,name=expected_conf_version,json=expectedConfVersion,proto3,oneof" json:"expected_conf_version,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *ClusterTransferRequest) Reset() {
+	*x = ClusterTransferRequest{}
+	mi := &file_pkg_proto_cluster_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClusterTransferRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClusterTransferRequest) ProtoMessage() {}
+
+func (x *ClusterTransferRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_cluster_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClusterTransferRequest.ProtoReflect.Descriptor instead.
+func (*ClusterTransferRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ClusterTransferRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *ClusterTransferRequest) GetExpectedLeader() uint64 {
+	if x != nil {
+		return x.ExpectedLeader
+	}
+	return 0
+}
+
+func (x *ClusterTransferRequest) GetTargetId() uint64 {
+	if x != nil {
+		return x.TargetId
+	}
+	return 0
+}
+
+func (x *ClusterTransferRequest) GetExpectedConfVersion() uint64 {
+	if x != nil && x.ExpectedConfVersion != nil {
+		return *x.ExpectedConfVersion
+	}
+	return 0
+}
+
+type ClusterTransferResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Accepted      bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClusterTransferResponse) Reset() {
+	*x = ClusterTransferResponse{}
+	mi := &file_pkg_proto_cluster_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClusterTransferResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClusterTransferResponse) ProtoMessage() {}
+
+func (x *ClusterTransferResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_cluster_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClusterTransferResponse.ProtoReflect.Descriptor instead.
+func (*ClusterTransferResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ClusterTransferResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
+func (x *ClusterTransferResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 var File_pkg_proto_cluster_proto protoreflect.FileDescriptor
 
 const file_pkg_proto_cluster_proto_rawDesc = "" +
@@ -542,11 +662,21 @@ const file_pkg_proto_cluster_proto_rawDesc = "" +
 	"\vretired_ids\x18\x05 \x03(\x04R\n" +
 	"retiredIds\x12&\n" +
 	"\fconf_version\x18\x06 \x01(\x04H\x00R\vconfVersion\x88\x01\x01B\x0f\n" +
-	"\r_conf_version2\x8f\x02\n" +
+	"\r_conf_version\"\xc7\x01\n" +
+	"\x16ClusterTransferRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12'\n" +
+	"\x0fexpected_leader\x18\x02 \x01(\x04R\x0eexpectedLeader\x12\x1b\n" +
+	"\ttarget_id\x18\x03 \x01(\x04R\btargetId\x127\n" +
+	"\x15expected_conf_version\x18\x04 \x01(\x04H\x00R\x13expectedConfVersion\x88\x01\x01B\x18\n" +
+	"\x16_expected_conf_version\"M\n" +
+	"\x17ClusterTransferResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason2\xe8\x02\n" +
 	"\x0eClusterControl\x12N\n" +
 	"\tGetStatus\x12\x1f.threshold.ClusterStatusRequest\x1a .threshold.ClusterStatusResponse\x12Q\n" +
 	"\fChangeMember\x12\x1f.threshold.ClusterMemberRequest\x1a .threshold.ClusterMemberResponse\x12Z\n" +
-	"\rGetMembership\x12#.threshold.ClusterMembershipRequest\x1a$.threshold.ClusterMembershipResponseB\x18Z\x16Threshold/pkg/proto/pbb\x06proto3"
+	"\rGetMembership\x12#.threshold.ClusterMembershipRequest\x1a$.threshold.ClusterMembershipResponse\x12W\n" +
+	"\x0eTransferLeader\x12!.threshold.ClusterTransferRequest\x1a\".threshold.ClusterTransferResponseB\x18Z\x16Threshold/pkg/proto/pbb\x06proto3"
 
 var (
 	file_pkg_proto_cluster_proto_rawDescOnce sync.Once
@@ -560,7 +690,7 @@ func file_pkg_proto_cluster_proto_rawDescGZIP() []byte {
 	return file_pkg_proto_cluster_proto_rawDescData
 }
 
-var file_pkg_proto_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_pkg_proto_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_pkg_proto_cluster_proto_goTypes = []any{
 	(*ClusterStatusRequest)(nil),      // 0: threshold.ClusterStatusRequest
 	(*ClusterStatusResponse)(nil),     // 1: threshold.ClusterStatusResponse
@@ -569,17 +699,21 @@ var file_pkg_proto_cluster_proto_goTypes = []any{
 	(*ClusterMembershipRequest)(nil),  // 4: threshold.ClusterMembershipRequest
 	(*ClusterMemberInfo)(nil),         // 5: threshold.ClusterMemberInfo
 	(*ClusterMembershipResponse)(nil), // 6: threshold.ClusterMembershipResponse
+	(*ClusterTransferRequest)(nil),    // 7: threshold.ClusterTransferRequest
+	(*ClusterTransferResponse)(nil),   // 8: threshold.ClusterTransferResponse
 }
 var file_pkg_proto_cluster_proto_depIdxs = []int32{
 	5, // 0: threshold.ClusterMembershipResponse.members:type_name -> threshold.ClusterMemberInfo
 	0, // 1: threshold.ClusterControl.GetStatus:input_type -> threshold.ClusterStatusRequest
 	2, // 2: threshold.ClusterControl.ChangeMember:input_type -> threshold.ClusterMemberRequest
 	4, // 3: threshold.ClusterControl.GetMembership:input_type -> threshold.ClusterMembershipRequest
-	1, // 4: threshold.ClusterControl.GetStatus:output_type -> threshold.ClusterStatusResponse
-	3, // 5: threshold.ClusterControl.ChangeMember:output_type -> threshold.ClusterMemberResponse
-	6, // 6: threshold.ClusterControl.GetMembership:output_type -> threshold.ClusterMembershipResponse
-	4, // [4:7] is the sub-list for method output_type
-	1, // [1:4] is the sub-list for method input_type
+	7, // 4: threshold.ClusterControl.TransferLeader:input_type -> threshold.ClusterTransferRequest
+	1, // 5: threshold.ClusterControl.GetStatus:output_type -> threshold.ClusterStatusResponse
+	3, // 6: threshold.ClusterControl.ChangeMember:output_type -> threshold.ClusterMemberResponse
+	6, // 7: threshold.ClusterControl.GetMembership:output_type -> threshold.ClusterMembershipResponse
+	8, // 8: threshold.ClusterControl.TransferLeader:output_type -> threshold.ClusterTransferResponse
+	5, // [5:9] is the sub-list for method output_type
+	1, // [1:5] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
 	1, // [1:1] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name
@@ -592,13 +726,14 @@ func file_pkg_proto_cluster_proto_init() {
 	}
 	file_pkg_proto_cluster_proto_msgTypes[2].OneofWrappers = []any{}
 	file_pkg_proto_cluster_proto_msgTypes[6].OneofWrappers = []any{}
+	file_pkg_proto_cluster_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_proto_cluster_proto_rawDesc), len(file_pkg_proto_cluster_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

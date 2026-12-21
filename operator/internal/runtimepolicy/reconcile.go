@@ -159,6 +159,7 @@ func (r *Reconciler) guard(ctx context.Context, cr *unstructured.Unstructured) e
 // 会发现实际 App 已相等而跳过写入，不会为同样配置持续追加 Raft 日志。
 // 多 App 非事务：已成功的项保留，下轮继续收敛；CAS 失败不强制覆盖并发写入。
 func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructured) (retErr error) {
+	// 拿到cr中我们想要管理的app
 	apps, e := Desired(cr)
 	if e != nil || len(apps) == 0 {
 		return e
@@ -177,11 +178,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, cr *unstructured.Unstructure
 			retErr = err
 		}
 	}()
+	// 链接到leader，这样我们就可以用操作Threshold的控制面板了
 	session, e := r.Connector.Connect(ctx, cr)
 	if e != nil {
 		return e
 	}
 	defer session.Close()
+	// 找到每一个APP对比期望
 	for _, a := range apps {
 		current, e := session.List(ctx)
 		if e != nil {
