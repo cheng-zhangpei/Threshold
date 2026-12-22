@@ -104,6 +104,15 @@ spec:
                 - credentialsSecretName
                 - storage
               properties:
+                controlPlane:
+                  type: object
+                  required: [image, tlsSecretName]
+                  properties:
+                    image: {type: string, minLength: 1, maxLength: 2048, pattern: '^\S+$'}
+                    tlsSecretName: {type: string, minLength: 1, maxLength: 253}
+                    management: {type: boolean, default: false}
+                    observeLoad: {type: boolean, default: false}
+                    enabled: {type: boolean, default: true}
                 runtime:
                   type: object
                   description: Running App policy reconciled through the Raft Leader, not Pod restart. Requires explicit operator runtime credentials.

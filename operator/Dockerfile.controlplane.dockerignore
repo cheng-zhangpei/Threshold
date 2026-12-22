@@ -4,6 +4,10 @@
 !operator/go.mod
 !operator/go.sum
 !operator/internal/kubeaccess/*.go
+!operator/internal/runtimepolicy/*.go
+!operator/internal/observation/*.go
+!operator/internal/resources/*.go
+!operator/internal/lifecycle/*.go
 !operator/discovery/*.go
 !operator/cmd/controlplane/*.go
 !controlplane/discovery/*.go

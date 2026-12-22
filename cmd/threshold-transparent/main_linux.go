@@ -27,10 +27,13 @@ func main() {
 	gatewayAddr := flag.String("gateway", "", "Threshold Listener 的 IPv4:端口")
 	discoveryAddr := flag.String("discovery", "", "订阅服务 host:port，与 -gateway 二选一")
 	discoveryName := flag.String("discovery-name", "", "订阅服务证书名称，默认使用订阅地址主机名")
+	rate := flag.Int("dial-rate", 50, "本进程每秒发起的网关建连次数，均匀放行")
+	queue := flag.Int("dial-queue", 64, "最多同时等待拨号的连接数，含队首")
 	name := flag.String("server-name", "", "服务端证书名称，默认验证网关 IP")
 	ca := flag.String("ca", "", "网关 CA PEM 文件")
 	cert := flag.String("cert", "", "设备证书 PEM 文件，CN 作为 UUID")
 	key := flag.String("key", "", "设备私钥 PEM 文件")
+	policy := flag.String("gateway-policy", string(gateway.ResourceP2C), "动态选址：resource-p2c、local-p2c、round-robin")
 	flag.Parse()
 	if *rules != "" && *scope == "" {
 		log.Fatal("-rules 必须指定 -scope")
@@ -82,6 +85,12 @@ func main() {
 		manager.Source = gateway.Static(endpoint)
 	}
 	p := iptables.Proxy{Target: parse(*target), Client: transparent.Client{Gateways: manager}}
+	// Proxy 和 Client 都按值传递，必须共享同一个预占账本和拨号时钟。
+	admission, err := gateway.NewAdmissionWithPolicy(*rate, *queue, gateway.Policy(*policy))
+	if err != nil {
+		log.Fatal(err)
+	}
+	p.Client.Admission = admission
 	local := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(*port))
 	if *port == 0 || *port > 65535 || p.Target == local || endpoint == local || endpoint == p.Target {
 		log.Fatal("请检查监听端口，代理、网关、目标地址不能重合")
@@ -118,7 +127,7 @@ func main() {
 			log.Fatal(err)
 		}
 		defer conn.Close()
-		d := &gateway.Discovery{}
+		d := gateway.NewDiscovery(admission)
 		p.Client.Gateways.Discovery = d
 		go d.Run(context.Background(), pb.NewGatewayDiscoveryClient(conn), func(err error) { log.Printf("[discovery] reconnect: %v", err) })
 	}

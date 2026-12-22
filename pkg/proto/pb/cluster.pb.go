@@ -23,6 +23,7 @@ const (
 
 type ClusterStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	IncludeLoad   bool                   `protobuf:"varint,1,opt,name=include_load,json=includeLoad,proto3" json:"include_load,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -57,6 +58,90 @@ func (*ClusterStatusRequest) Descriptor() ([]byte, []int) {
 	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{0}
 }
 
+func (x *ClusterStatusRequest) GetIncludeLoad() bool {
+	if x != nil {
+		return x.IncludeLoad
+	}
+	return false
+}
+
+// 本机 TCP Listener 的瞬时观测，非 Raft 状态。缺失表示未提供。
+type ListenerLoad struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	Capacity                uint64                 `protobuf:"varint,1,opt,name=capacity,proto3" json:"capacity,omitempty"`
+	Occupied                uint64                 `protobuf:"varint,2,opt,name=occupied,proto3" json:"occupied,omitempty"`
+	Active_10S              uint64                 `protobuf:"varint,3,opt,name=active_10s,json=active10s,proto3" json:"active_10s,omitempty"`
+	BytesPerSecond          uint64                 `protobuf:"varint,4,opt,name=bytes_per_second,json=bytesPerSecond,proto3" json:"bytes_per_second,omitempty"`
+	BandwidthBytesPerSecond uint64                 `protobuf:"varint,5,opt,name=bandwidth_bytes_per_second,json=bandwidthBytesPerSecond,proto3" json:"bandwidth_bytes_per_second,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *ListenerLoad) Reset() {
+	*x = ListenerLoad{}
+	mi := &file_pkg_proto_cluster_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListenerLoad) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListenerLoad) ProtoMessage() {}
+
+func (x *ListenerLoad) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_proto_cluster_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListenerLoad.ProtoReflect.Descriptor instead.
+func (*ListenerLoad) Descriptor() ([]byte, []int) {
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ListenerLoad) GetCapacity() uint64 {
+	if x != nil {
+		return x.Capacity
+	}
+	return 0
+}
+
+func (x *ListenerLoad) GetOccupied() uint64 {
+	if x != nil {
+		return x.Occupied
+	}
+	return 0
+}
+
+func (x *ListenerLoad) GetActive_10S() uint64 {
+	if x != nil {
+		return x.Active_10S
+	}
+	return 0
+}
+
+func (x *ListenerLoad) GetBytesPerSecond() uint64 {
+	if x != nil {
+		return x.BytesPerSecond
+	}
+	return 0
+}
+
+func (x *ListenerLoad) GetBandwidthBytesPerSecond() uint64 {
+	if x != nil {
+		return x.BandwidthBytesPerSecond
+	}
+	return 0
+}
+
 type ClusterStatusResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
@@ -65,13 +150,14 @@ type ClusterStatusResponse struct {
 	Term          uint64                 `protobuf:"varint,4,opt,name=term,proto3" json:"term,omitempty"`
 	Commit        uint64                 `protobuf:"varint,5,opt,name=commit,proto3" json:"commit,omitempty"`
 	Applied       uint64                 `protobuf:"varint,6,opt,name=applied,proto3" json:"applied,omitempty"`
+	Load          *ListenerLoad          `protobuf:"bytes,7,opt,name=load,proto3" json:"load,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ClusterStatusResponse) Reset() {
 	*x = ClusterStatusResponse{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[1]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -83,7 +169,7 @@ func (x *ClusterStatusResponse) String() string {
 func (*ClusterStatusResponse) ProtoMessage() {}
 
 func (x *ClusterStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[1]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -96,7 +182,7 @@ func (x *ClusterStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterStatusResponse.ProtoReflect.Descriptor instead.
 func (*ClusterStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{1}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *ClusterStatusResponse) GetEnabled() bool {
@@ -141,6 +227,13 @@ func (x *ClusterStatusResponse) GetApplied() uint64 {
 	return 0
 }
 
+func (x *ClusterStatusResponse) GetLoad() *ListenerLoad {
+	if x != nil {
+		return x.Load
+	}
+	return nil
+}
+
 type ClusterMemberRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Token     string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
@@ -156,7 +249,7 @@ type ClusterMemberRequest struct {
 
 func (x *ClusterMemberRequest) Reset() {
 	*x = ClusterMemberRequest{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[2]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -168,7 +261,7 @@ func (x *ClusterMemberRequest) String() string {
 func (*ClusterMemberRequest) ProtoMessage() {}
 
 func (x *ClusterMemberRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[2]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -181,7 +274,7 @@ func (x *ClusterMemberRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterMemberRequest.ProtoReflect.Descriptor instead.
 func (*ClusterMemberRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{2}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ClusterMemberRequest) GetToken() string {
@@ -239,7 +332,7 @@ type ClusterMemberResponse struct {
 
 func (x *ClusterMemberResponse) Reset() {
 	*x = ClusterMemberResponse{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[3]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -251,7 +344,7 @@ func (x *ClusterMemberResponse) String() string {
 func (*ClusterMemberResponse) ProtoMessage() {}
 
 func (x *ClusterMemberResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[3]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -264,7 +357,7 @@ func (x *ClusterMemberResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterMemberResponse.ProtoReflect.Descriptor instead.
 func (*ClusterMemberResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{3}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ClusterMemberResponse) GetSuccess() bool {
@@ -311,7 +404,7 @@ type ClusterMembershipRequest struct {
 
 func (x *ClusterMembershipRequest) Reset() {
 	*x = ClusterMembershipRequest{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[4]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -323,7 +416,7 @@ func (x *ClusterMembershipRequest) String() string {
 func (*ClusterMembershipRequest) ProtoMessage() {}
 
 func (x *ClusterMembershipRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[4]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -336,7 +429,7 @@ func (x *ClusterMembershipRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterMembershipRequest.ProtoReflect.Descriptor instead.
 func (*ClusterMembershipRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{4}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ClusterMembershipRequest) GetToken() string {
@@ -358,7 +451,7 @@ type ClusterMemberInfo struct {
 
 func (x *ClusterMemberInfo) Reset() {
 	*x = ClusterMemberInfo{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[5]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -370,7 +463,7 @@ func (x *ClusterMemberInfo) String() string {
 func (*ClusterMemberInfo) ProtoMessage() {}
 
 func (x *ClusterMemberInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[5]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -383,7 +476,7 @@ func (x *ClusterMemberInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterMemberInfo.ProtoReflect.Descriptor instead.
 func (*ClusterMemberInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{5}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ClusterMemberInfo) GetId() uint64 {
@@ -428,7 +521,7 @@ type ClusterMembershipResponse struct {
 
 func (x *ClusterMembershipResponse) Reset() {
 	*x = ClusterMembershipResponse{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[6]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -440,7 +533,7 @@ func (x *ClusterMembershipResponse) String() string {
 func (*ClusterMembershipResponse) ProtoMessage() {}
 
 func (x *ClusterMembershipResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[6]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -453,7 +546,7 @@ func (x *ClusterMembershipResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterMembershipResponse.ProtoReflect.Descriptor instead.
 func (*ClusterMembershipResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{6}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ClusterMembershipResponse) GetLeader() uint64 {
@@ -510,7 +603,7 @@ type ClusterTransferRequest struct {
 
 func (x *ClusterTransferRequest) Reset() {
 	*x = ClusterTransferRequest{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[7]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -522,7 +615,7 @@ func (x *ClusterTransferRequest) String() string {
 func (*ClusterTransferRequest) ProtoMessage() {}
 
 func (x *ClusterTransferRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[7]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -535,7 +628,7 @@ func (x *ClusterTransferRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterTransferRequest.ProtoReflect.Descriptor instead.
 func (*ClusterTransferRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{7}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ClusterTransferRequest) GetToken() string {
@@ -576,7 +669,7 @@ type ClusterTransferResponse struct {
 
 func (x *ClusterTransferResponse) Reset() {
 	*x = ClusterTransferResponse{}
-	mi := &file_pkg_proto_cluster_proto_msgTypes[8]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -588,7 +681,7 @@ func (x *ClusterTransferResponse) String() string {
 func (*ClusterTransferResponse) ProtoMessage() {}
 
 func (x *ClusterTransferResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_proto_cluster_proto_msgTypes[8]
+	mi := &file_pkg_proto_cluster_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -601,7 +694,7 @@ func (x *ClusterTransferResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterTransferResponse.ProtoReflect.Descriptor instead.
 func (*ClusterTransferResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{8}
+	return file_pkg_proto_cluster_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ClusterTransferResponse) GetAccepted() bool {
@@ -622,15 +715,24 @@ var File_pkg_proto_cluster_proto protoreflect.FileDescriptor
 
 const file_pkg_proto_cluster_proto_rawDesc = "" +
 	"\n" +
-	"\x17pkg/proto/cluster.proto\x12\tthreshold\"\x16\n" +
-	"\x14ClusterStatusRequest\"\x9f\x01\n" +
+	"\x17pkg/proto/cluster.proto\x12\tthreshold\"9\n" +
+	"\x14ClusterStatusRequest\x12!\n" +
+	"\finclude_load\x18\x01 \x01(\bR\vincludeLoad\"\xcc\x01\n" +
+	"\fListenerLoad\x12\x1a\n" +
+	"\bcapacity\x18\x01 \x01(\x04R\bcapacity\x12\x1a\n" +
+	"\boccupied\x18\x02 \x01(\x04R\boccupied\x12\x1d\n" +
+	"\n" +
+	"active_10s\x18\x03 \x01(\x04R\tactive10s\x12(\n" +
+	"\x10bytes_per_second\x18\x04 \x01(\x04R\x0ebytesPerSecond\x12;\n" +
+	"\x1abandwidth_bytes_per_second\x18\x05 \x01(\x04R\x17bandwidthBytesPerSecond\"\xcc\x01\n" +
 	"\x15ClusterStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06leader\x18\x03 \x01(\x04R\x06leader\x12\x12\n" +
 	"\x04term\x18\x04 \x01(\x04R\x04term\x12\x16\n" +
 	"\x06commit\x18\x05 \x01(\x04R\x06commit\x12\x18\n" +
-	"\aapplied\x18\x06 \x01(\x04R\aapplied\"\xef\x01\n" +
+	"\aapplied\x18\x06 \x01(\x04R\aapplied\x12+\n" +
+	"\x04load\x18\a \x01(\v2\x17.threshold.ListenerLoadR\x04load\"\xef\x01\n" +
 	"\x14ClusterMemberRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1d\n" +
 	"\n" +
@@ -690,33 +792,35 @@ func file_pkg_proto_cluster_proto_rawDescGZIP() []byte {
 	return file_pkg_proto_cluster_proto_rawDescData
 }
 
-var file_pkg_proto_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_pkg_proto_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_pkg_proto_cluster_proto_goTypes = []any{
 	(*ClusterStatusRequest)(nil),      // 0: threshold.ClusterStatusRequest
-	(*ClusterStatusResponse)(nil),     // 1: threshold.ClusterStatusResponse
-	(*ClusterMemberRequest)(nil),      // 2: threshold.ClusterMemberRequest
-	(*ClusterMemberResponse)(nil),     // 3: threshold.ClusterMemberResponse
-	(*ClusterMembershipRequest)(nil),  // 4: threshold.ClusterMembershipRequest
-	(*ClusterMemberInfo)(nil),         // 5: threshold.ClusterMemberInfo
-	(*ClusterMembershipResponse)(nil), // 6: threshold.ClusterMembershipResponse
-	(*ClusterTransferRequest)(nil),    // 7: threshold.ClusterTransferRequest
-	(*ClusterTransferResponse)(nil),   // 8: threshold.ClusterTransferResponse
+	(*ListenerLoad)(nil),              // 1: threshold.ListenerLoad
+	(*ClusterStatusResponse)(nil),     // 2: threshold.ClusterStatusResponse
+	(*ClusterMemberRequest)(nil),      // 3: threshold.ClusterMemberRequest
+	(*ClusterMemberResponse)(nil),     // 4: threshold.ClusterMemberResponse
+	(*ClusterMembershipRequest)(nil),  // 5: threshold.ClusterMembershipRequest
+	(*ClusterMemberInfo)(nil),         // 6: threshold.ClusterMemberInfo
+	(*ClusterMembershipResponse)(nil), // 7: threshold.ClusterMembershipResponse
+	(*ClusterTransferRequest)(nil),    // 8: threshold.ClusterTransferRequest
+	(*ClusterTransferResponse)(nil),   // 9: threshold.ClusterTransferResponse
 }
 var file_pkg_proto_cluster_proto_depIdxs = []int32{
-	5, // 0: threshold.ClusterMembershipResponse.members:type_name -> threshold.ClusterMemberInfo
-	0, // 1: threshold.ClusterControl.GetStatus:input_type -> threshold.ClusterStatusRequest
-	2, // 2: threshold.ClusterControl.ChangeMember:input_type -> threshold.ClusterMemberRequest
-	4, // 3: threshold.ClusterControl.GetMembership:input_type -> threshold.ClusterMembershipRequest
-	7, // 4: threshold.ClusterControl.TransferLeader:input_type -> threshold.ClusterTransferRequest
-	1, // 5: threshold.ClusterControl.GetStatus:output_type -> threshold.ClusterStatusResponse
-	3, // 6: threshold.ClusterControl.ChangeMember:output_type -> threshold.ClusterMemberResponse
-	6, // 7: threshold.ClusterControl.GetMembership:output_type -> threshold.ClusterMembershipResponse
-	8, // 8: threshold.ClusterControl.TransferLeader:output_type -> threshold.ClusterTransferResponse
-	5, // [5:9] is the sub-list for method output_type
-	1, // [1:5] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	1, // 0: threshold.ClusterStatusResponse.load:type_name -> threshold.ListenerLoad
+	6, // 1: threshold.ClusterMembershipResponse.members:type_name -> threshold.ClusterMemberInfo
+	0, // 2: threshold.ClusterControl.GetStatus:input_type -> threshold.ClusterStatusRequest
+	3, // 3: threshold.ClusterControl.ChangeMember:input_type -> threshold.ClusterMemberRequest
+	5, // 4: threshold.ClusterControl.GetMembership:input_type -> threshold.ClusterMembershipRequest
+	8, // 5: threshold.ClusterControl.TransferLeader:input_type -> threshold.ClusterTransferRequest
+	2, // 6: threshold.ClusterControl.GetStatus:output_type -> threshold.ClusterStatusResponse
+	4, // 7: threshold.ClusterControl.ChangeMember:output_type -> threshold.ClusterMemberResponse
+	7, // 8: threshold.ClusterControl.GetMembership:output_type -> threshold.ClusterMembershipResponse
+	9, // 9: threshold.ClusterControl.TransferLeader:output_type -> threshold.ClusterTransferResponse
+	6, // [6:10] is the sub-list for method output_type
+	2, // [2:6] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_pkg_proto_cluster_proto_init() }
@@ -724,16 +828,16 @@ func file_pkg_proto_cluster_proto_init() {
 	if File_pkg_proto_cluster_proto != nil {
 		return
 	}
-	file_pkg_proto_cluster_proto_msgTypes[2].OneofWrappers = []any{}
-	file_pkg_proto_cluster_proto_msgTypes[6].OneofWrappers = []any{}
+	file_pkg_proto_cluster_proto_msgTypes[3].OneofWrappers = []any{}
 	file_pkg_proto_cluster_proto_msgTypes[7].OneofWrappers = []any{}
+	file_pkg_proto_cluster_proto_msgTypes[8].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_proto_cluster_proto_rawDesc), len(file_pkg_proto_cluster_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

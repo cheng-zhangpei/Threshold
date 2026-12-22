@@ -39,6 +39,7 @@ import (
 )
 
 type Handler struct {
+	listenerLoad atomic.Pointer[func() *pb.ListenerLoad]
 	pb.UnimplementedSecurityProxyServer
 
 	mu          sync.RWMutex

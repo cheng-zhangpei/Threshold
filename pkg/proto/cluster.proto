@@ -12,7 +12,17 @@ service ClusterControl {
   // 接受转移请求不等于已完成；调用方必须重新发现 Leader。
   rpc TransferLeader(ClusterTransferRequest) returns (ClusterTransferResponse);
 }
-message ClusterStatusRequest {}
+message ClusterStatusRequest {
+  bool include_load = 1;
+}
+// 本机 TCP Listener 的瞬时观测，非 Raft 状态。缺失表示未提供。
+message ListenerLoad {
+  uint64 capacity = 1;
+  uint64 occupied = 2;
+  uint64 active_10s = 3;
+  uint64 bytes_per_second = 4;
+  uint64 bandwidth_bytes_per_second = 5;
+}
 message ClusterStatusResponse {
   bool enabled = 1;
   uint64 id = 2;
@@ -20,6 +30,7 @@ message ClusterStatusResponse {
   uint64 term = 4;
   uint64 commit = 5;
   uint64 applied = 6;
+  ListenerLoad load = 7;
 }
 message ClusterMemberRequest {
   string token = 1;

@@ -88,8 +88,8 @@ func (w *Writer) ensure(ctx context.Context, cr *unstructured.Unstructured, desi
 	}
 	// 同名重建的 CR 具有新 UID，不能自动接管旧 PVC 中的 Raft 状态。
 	// 旧数据恢复/接管需单独设计流程，不能把资源名相同当成身份相同。
-	// TODO 我们现在只有3个replica，但是实际operator是在我们的控制平面和K8S之间的一层垫片
-	count := 3
+	// 只有包含 StatefulSet 的布局才管理数据卷；独立控制面没有 PVC。
+	count := 0
 	for _, item := range desired {
 		if item.Desired.GetKind() == "StatefulSet" {
 			n, _, _ := unstructured.NestedInt64(item.Desired.Object, "spec", "replicas")
@@ -217,6 +217,14 @@ func checkImmutable(current, desired *unstructured.Unstructured) error {
 	return checkImmutableMode(current, desired, false)
 }
 func checkImmutableMode(current, desired *unstructured.Unstructured, coordinated bool) error {
+	if desired.GetKind() == "Deployment" {
+		have, _, _ := unstructured.NestedMap(current.Object, "spec", "selector")
+		want, _, _ := unstructured.NestedMap(desired.Object, "spec", "selector")
+		if !reflect.DeepEqual(have, want) {
+			return fmt.Errorf("control plane selector mismatch")
+		}
+		return nil
+	}
 	if desired.GetKind() == "ConfigMap" {
 		// 不通过删除重建绕过 immutable；配置管理者需要明确处理该冲突。
 		immutable, _, _ := unstructured.NestedBool(current.Object, "immutable")

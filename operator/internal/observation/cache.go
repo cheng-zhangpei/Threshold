@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	Deployments  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	StatefulSets = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
 	Pods         = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 	Services     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
@@ -24,6 +25,15 @@ var (
 
 type Cache struct {
 	informers map[schema.GroupVersionResource]cache.SharedIndexInformer
+}
+
+// 仅启用独立控制面时需要额外 Deployment 权限；旧安装无需扩大 RBAC。
+func NewControlPlane(client dynamic.Interface, ns string) *Cache {
+	c := &Cache{informers: make(map[schema.GroupVersionResource]cache.SharedIndexInformer)}
+	for _, r := range []schema.GroupVersionResource{Services, Deployments} {
+		c.informers[r] = dynamicinformer.NewFilteredDynamicInformer(client, r, ns, 0, nil, nil).Informer()
+	}
+	return c
 }
 
 func New(client dynamic.Interface, namespace string) *Cache {

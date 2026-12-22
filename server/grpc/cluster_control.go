@@ -31,6 +31,11 @@ func (s *clusterControl) TransferLeader(ctx context.Context, r *pb.ClusterTransf
 	return &pb.ClusterTransferResponse{Accepted: true}, nil
 }
 
+// gRPC 先于 TCP Listener 启动，未就绪时不提供负载样本。
+func (s *Server) SetListenerLoad(read func() *pb.ListenerLoad) {
+	s.handler.listenerLoad.Store(&read)
+}
+
 func (s *clusterControl) GetStatus(ctx context.Context, r *pb.ClusterStatusRequest) (*pb.ClusterStatusResponse, error) {
 	if s.handler.cluster == nil {
 		return &pb.ClusterStatusResponse{}, nil
@@ -39,7 +44,11 @@ func (s *clusterControl) GetStatus(ctx context.Context, r *pb.ClusterStatusReque
 	if err != nil {
 		return nil, err
 	}
-	return &pb.ClusterStatusResponse{Enabled: true, Id: status.ID, Leader: status.Lead, Term: status.Term, Commit: status.Commit, Applied: status.Applied}, nil
+	resp := &pb.ClusterStatusResponse{Enabled: true, Id: status.ID, Leader: status.Lead, Term: status.Term, Commit: status.Commit, Applied: status.Applied}
+	if read := s.handler.listenerLoad.Load(); r.GetIncludeLoad() && read != nil && *read != nil {
+		resp.Load = (*read)()
+	}
+	return resp, nil
 }
 func (s *clusterControl) ChangeMember(ctx context.Context, r *pb.ClusterMemberRequest) (*pb.ClusterMemberResponse, error) {
 	h := s.handler

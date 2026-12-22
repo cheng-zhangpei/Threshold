@@ -10,6 +10,16 @@ message WatchGatewaysRequest {}
 message GatewayEndpoint {
   uint64 member_id = 1;
   string address = 2;
+  GatewayLoad load = 3;
+}
+// 负载变化不改变拓扑版本。时间戳由采集端设置，重复心跳不能延长旧样本的有效期。
+message GatewayLoad {
+  int64 sampled_unix_ms = 1;
+  uint64 capacity = 2;
+  uint64 occupied = 3;
+  uint64 active_10s = 4;
+  uint64 bytes_per_second = 5;
+  uint64 bandwidth_bytes_per_second = 6;
 }
 // 每条消息都是完整状态。空列表表示撤回全部入口。
 message GatewaySnapshot {

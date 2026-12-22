@@ -35,8 +35,12 @@ type Controller struct {
 	writer    ResourceWriter
 	runtime   RuntimeReconciler
 	lifecycle RuntimeReconciler
+	plane     *resources.Writer
 	children  []cache.SharedIndexInformer
 }
+
+// 独立运行这个实例时不启用业务资源 Writer 或成员协调器。
+func (c *Controller) ManageControlPlane(w *resources.Writer) { c.plane = w }
 
 // NewWithCoordinator 把资源与成员的顺序交给协调者；Writer 不直接调用控制面。
 // policy 只在本轮成员流程收敛后执行，避免在迁移中混入独立配置变更。
@@ -220,6 +224,13 @@ func (c *Controller) reconcile(ctx context.Context, key string) error {
 		c.logger.Printf("[operator] observed deletion: key=%s action=none", key)
 		return nil
 	}
+	if c.plane != nil {
+		if err := c.plane.ReconcileControlPlane(ctx, obj); err != nil {
+			return err
+		}
+		c.queue.AddAfter(key, 30*time.Second)
+		return nil
+	}
 	// 观测模式
 	if c.writer == nil && c.runtime == nil && c.lifecycle == nil {
 		c.logger.Printf("[operator] observed cluster: key=%s generation=%d resource_version=%s action=none", key, obj.GetGeneration(), obj.GetResourceVersion())
@@ -278,6 +289,9 @@ func (c *Controller) reconcile(ctx context.Context, key string) error {
 }
 
 func (c *Controller) mode() string {
+	if c.plane != nil {
+		return "manage-control-plane"
+	}
 	if c.lifecycle != nil {
 		return "coordinate-members-and-runtime"
 	}

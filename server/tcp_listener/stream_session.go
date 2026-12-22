@@ -38,6 +38,7 @@ func (c *StreamSessionConfig) applyDefaults() {
 }
 
 type StreamSession struct {
+	activity *activity
 	client   net.Conn
 	upstream net.Conn
 	cfg      StreamSessionConfig
@@ -163,6 +164,7 @@ func (s *StreamSession) clientToUpstream() streamResult {
 			s.writeTerminal(StatusError, wrapped)
 			return streamResult{direction: directionClientToUpstream, terminal: true, err: wrapped}
 		}
+		s.activity.forwarded(len(chunk))
 	}
 }
 
@@ -179,6 +181,7 @@ func (s *StreamSession) upstreamToClient() streamResult {
 				}
 				return streamResult{direction: directionUpstreamToClient, terminal: true, err: wrapped}
 			}
+			s.activity.forwarded(n)
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {

@@ -5,6 +5,10 @@ COPY pkg/proto/pb/ /src/pkg/proto/pb/
 COPY controlplane/ /src/controlplane/
 COPY operator/go.mod operator/go.sum ./
 COPY operator/internal/kubeaccess/ ./internal/kubeaccess/
+COPY operator/internal/runtimepolicy/ ./internal/runtimepolicy/
+COPY operator/internal/observation/ ./internal/observation/
+COPY operator/internal/resources/ ./internal/resources/
+COPY operator/internal/lifecycle/ ./internal/lifecycle/
 COPY operator/discovery/ ./discovery/
 COPY operator/cmd/controlplane/ ./cmd/controlplane/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/threshold-controlplane ./cmd/controlplane

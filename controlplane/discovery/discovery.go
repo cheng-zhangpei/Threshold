@@ -3,6 +3,7 @@
 package discovery
 
 import (
+	"Threshold/pkg/proto/pb"
 	"crypto/rand"
 	"fmt"
 	"slices"
@@ -20,6 +21,7 @@ type Snapshot struct {
 	Epoch   string
 	Version uint64
 	nodes   []Endpoint
+	loads   map[uint64]*pb.GatewayLoad
 }
 
 // 订阅者共享只读快照，不能修改其他客户端尚未发送的内容。
@@ -37,11 +39,28 @@ func NewHub() *Hub {
 	return &Hub{current: Snapshot{Epoch: fmt.Sprintf("%x", id)}, subs: make(map[chan Snapshot]struct{})}
 }
 
+// 管理面只读本轮已发布成员，不注册额外的长连接订阅，也不持锁执行 RPC。
+func (h *Hub) Endpoints() []Endpoint {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.current.Nodes()
+}
+
 // Subscribe 对应一条订阅流。注册和读取首份快照在同一个锁内，避免漏掉更新。
 // 收到首份映射前不发送空列表；将来 gRPC handler 退出时 defer cancel()。
 func (h *Hub) Subscribe() (updates <-chan Snapshot, cancel func()) {
-	ch := make(chan Snapshot, 1)
+	return h.subscribe(0)
+}
+
+// 检查和登记必须在同一把锁内。以订阅表本身计数，退出时原有的 cancel
+// 同时释放订阅和名额，不需要另一份可能与表不一致的计数器。
+func (h *Hub) subscribe(limit int) (updates <-chan Snapshot, cancel func()) {
 	h.mu.Lock()
+	if limit > 0 && len(h.subs) >= limit {
+		h.mu.Unlock()
+		return nil, nil
+	}
+	ch := make(chan Snapshot, 1)
 	h.subs[ch] = struct{}{}
 	if h.current.Version != 0 {
 		ch <- h.current
@@ -69,6 +88,11 @@ func (h *Hub) publish(nodes []Endpoint) {
 	}
 	h.current.Version++
 	h.current.nodes = nodes
+	h.current.loads = nil
+	h.notifyLocked()
+}
+
+func (h *Hub) notifyLocked() {
 	for ch := range h.subs {
 		// 所有写者持同一把锁。慢消费者最多积压一份完整快照，不阻塞其他订阅。
 		select {

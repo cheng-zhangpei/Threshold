@@ -14,9 +14,10 @@ import (
 )
 
 type Client struct {
-	Gateways gateway.Manager
-	UUID     string
-	TLS      *tls.Config
+	Gateways  gateway.Manager
+	Admission *gateway.Admission
+	UUID      string
+	TLS       *tls.Config
 }
 
 // Forward 对已确认目标的 TCP 连接执行 Threshold 握手与双向转发。应用连接由调用方关闭。
@@ -31,12 +32,22 @@ func (p Client) Forward(app *net.TCPConn, dst netip.AddrPort) error {
 	local := app.LocalAddr().(*net.TCPAddr).AddrPort()
 	until := time.Now().Add(10 * time.Second)
 	ctx, cancel := context.WithDeadline(context.Background(), until)
-	endpoint, err := p.Gateways.Resolve(ctx, local, dst)
+	var endpoint netip.AddrPort
+	var reservation *gateway.Reservation
+	var err error
+	if p.Admission != nil {
+		endpoint, reservation, err = p.Admission.Acquire(ctx, p.Gateways, local, dst)
+	} else {
+		endpoint, err = p.Gateways.Resolve(ctx, local, dst)
+	}
 	cancel()
 	if err != nil {
 		return err
 	}
-	// 拨号、TLS、Threshold 协商共享同一段建连预算。
+	if reservation != nil {
+		defer reservation.Release()
+	}
+	// 选址、排队、拨号、TLS、Threshold 协商共享同一段建连预算。
 	gw, err := tls.DialWithDialer(&net.Dialer{Deadline: until}, "tcp4", endpoint.String(), p.TLS)
 	if err != nil {
 		return fmt.Errorf("网关 TLS: %w", err)
@@ -51,6 +62,9 @@ func (p Client) Forward(app *net.TCPConn, dst netip.AddrPort) error {
 	}
 	if err = gw.SetDeadline(time.Time{}); err != nil {
 		return err
+	}
+	if reservation != nil {
+		reservation.Established()
 	}
 
 	// 两个方向独立。正常半关闭后留时间给反向数据；异常则立即唤醒另一端。

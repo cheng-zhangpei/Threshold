@@ -74,10 +74,11 @@ type DirectConnectConfig struct {
 	KeyFile    string `yaml:"key_file"`
 	CACertFile string `yaml:"ca_cert_file"`
 
-	MaxConns    int    `yaml:"max_conns"`
-	MaxPerHost  int    `yaml:"max_per_host"`
-	MaxLifetime string `yaml:"max_lifetime"`
-	MaxIdle     string `yaml:"max_idle"`
+	MaxConns                int    `yaml:"max_conns"`
+	BandwidthBytesPerSecond uint64 `yaml:"bandwidth_bytes_per_second"`
+	MaxPerHost              int    `yaml:"max_per_host"`
+	MaxLifetime             string `yaml:"max_lifetime"`
+	MaxIdle                 string `yaml:"max_idle"`
 
 	JanitorInterval string `yaml:"janitor_interval"`
 

@@ -15,7 +15,7 @@ type schema struct {
 	Pattern    string            `json:"pattern"`
 	Required   []string          `json:"required"`
 	Enum       []any             `json:"enum"`
-	Default    int               `json:"default"`
+	Default    any               `json:"default"`
 	Properties map[string]schema `json:"properties"`
 }
 
@@ -84,11 +84,15 @@ func TestSchemaBoundaries(t *testing.T) {
 		t.Fatal("durable storage identity and retirement checkpoints must survive status pruning")
 	}
 	spec := root.Properties["spec"]
-	if len(spec.Properties) != 7 || spec.Properties["runtime"].Properties["apps"].Type != "array" {
+	if len(spec.Properties) != 8 || spec.Properties["runtime"].Properties["apps"].Type != "array" || spec.Properties["controlPlane"].Type != "object" {
 		t.Fatal("deployment contract plus explicit runtime App declaration required")
 	}
 	r := spec.Properties["replicas"]
-	if r.Default != 3 || len(r.Enum) != 4 || r.Enum[0] != float64(3) || r.Enum[3] != float64(9) {
+	plane := root.Properties["spec"].Properties["controlPlane"].Properties
+	if plane["management"].Default != false || plane["observeLoad"].Default != false || plane["enabled"].Default != true {
+		t.Fatal("unsafe control plane defaults")
+	}
+	if r.Default != float64(3) || len(r.Enum) != 4 || r.Enum[0] != float64(3) || r.Enum[3] != float64(9) {
 		t.Fatal("bounded odd target voters required")
 	}
 	for _, name := range []string{"configMapName", "tlsSecretName", "credentialsSecretName"} {

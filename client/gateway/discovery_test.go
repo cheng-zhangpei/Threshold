@@ -54,6 +54,25 @@ func TestReconnectAndWithdraw(t *testing.T) {
 		t.Fatal(e)
 	}
 	first := wait(2, "")
+	// 用可控的网关采样值，经过真实 Watch 流验证同版本的负载刷新。
+	sampling, stop := context.WithCancel(ctx)
+	defer stop()
+	go h.Observe(sampling, func(_ context.Context, ep discovery.Endpoint) (*pb.ClusterStatusResponse, error) {
+		return &pb.ClusterStatusResponse{Enabled: true, Id: ep.ID, Load: &pb.ListenerLoad{Capacity: 100, Occupied: 5, Active_10S: 2, BytesPerSecond: 300, BandwidthBytesPerSecond: 500}}, nil
+	})
+	for deadline := time.Now().Add(4 * time.Second); ; {
+		if l, ok := d.Load(1); ok && l.Active10s == 2 && l.Occupied == 5 && l.Capacity == 100 && l.BytesPerSecond == 300 && l.BandwidthBytesPerSecond == 500 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("load not received")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if d.current.Load().version != first.version {
+		t.Fatal("load changed topology version")
+	}
 	pick := func() (netip.AddrPort, error) { return d.Pick(ctx, netip.AddrPort{}, netip.AddrPort{}) }
 	for _, want := range []string{a.Address, b.Address, a.Address} {
 		if got, e := pick(); e != nil || got.String() != want {
@@ -62,6 +81,9 @@ func TestReconnectAndWithdraw(t *testing.T) {
 	}
 	h.Replace(nil)
 	wait(0, "")
+	if _, ok := d.Load(1); ok {
+		t.Fatal("withdrawn member retained load")
+	}
 	if _, e = pick(); e != ErrUnavailable {
 		t.Fatal(e)
 	}

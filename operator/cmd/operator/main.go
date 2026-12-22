@@ -27,10 +27,14 @@ func main() {
 	inCluster := flag.Bool("in-cluster", false, "use mounted ServiceAccount identity inside a Kubernetes Pod")
 	namespace := flag.String("namespace", "", "namespace to observe (required)")
 	apply := flag.Bool("apply", false, "enable resource writes; run only one writable instance")
+	plane := flag.Bool("control-plane-only", false, "仅管理独立控制面 Deployment 与 Service；不操作网关或成员")
 	runtimeRoot := flag.String("runtime-credentials", "", "显式启用动态 App 协调；凭据根目录，支持配合 -apply 或仅管理运行中策略")
 	membership := flag.Bool("membership", false, "逐成员协调 Raft 与 Pod；必须同时配置 -apply 和 -runtime-credentials")
 	discover := flag.Bool("publish-endpoints", false, "发布集群内 Mode3 地址到 CR status；需要 -membership 和新版 CRD")
 	flag.Parse()
+	if *plane && (*apply || *membership || *discover || *runtimeRoot != "") {
+		log.Fatal("-control-plane-only is exclusive")
+	}
 	if *discover && !*membership {
 		log.Fatal("-publish-endpoints requires -membership")
 	}
@@ -84,6 +88,13 @@ func main() {
 		}
 	}
 	c, err := controller.NewWithRuntime(client, *namespace, logger, writer, policy)
+	if *plane && err == nil {
+		observed = observation.NewControlPlane(client, *namespace)
+		w := resources.NewWriter(client)
+		w.Observed = observed
+		c.ManageControlPlane(w)
+		mode = "manage-control-plane"
+	}
 	if *membership {
 		// 这是如果开启协调器的选项
 		coordinator := &lifecycle.Reconciler{Client: client, Observed: observed, Writer: resourceWriter, Connector: &runtimepolicy.GRPCConnector{Root: *runtimeRoot}, PublishEndpoints: *discover}

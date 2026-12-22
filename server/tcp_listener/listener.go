@@ -52,10 +52,11 @@ type Config struct {
 	KeyFile    string `yaml:"key_file"`
 	CACertFile string `yaml:"ca_cert_file"`
 
-	MaxConns    int           `yaml:"max_conns"`
-	MaxPerHost  int           `yaml:"max_per_host"`
-	MaxLifetime time.Duration `yaml:"max_lifetime"`
-	MaxIdle     time.Duration `yaml:"max_idle"`
+	MaxConns                int           `yaml:"max_conns"`
+	BandwidthBytesPerSecond uint64        `yaml:"bandwidth_bytes_per_second"`
+	MaxPerHost              int           `yaml:"max_per_host"`
+	MaxLifetime             time.Duration `yaml:"max_lifetime"`
+	MaxIdle                 time.Duration `yaml:"max_idle"`
 
 	JanitorInterval time.Duration `yaml:"janitor_interval"`
 
@@ -365,6 +366,7 @@ func (p *ConnPool) Close() {
 // ============================================================
 
 type Listener struct {
+	activity  activityWheel
 	cfg       Config
 	fp        FingerMatcher
 	alert     AlertSender
@@ -551,6 +553,9 @@ func (l *Listener) Start() error {
 	l.ln = ln
 	l.readyOnce.Do(func() { close(l.readyCh) })
 	l.lifecycleMu.Unlock()
+	stopMeter := make(chan struct{})
+	defer close(stopMeter)
+	go l.activity.measure(stopMeter)
 	// Start 退出时，关闭 listener
 	defer func() {
 		_ = ln.Close()
@@ -787,6 +792,8 @@ func (l *Listener) handle(conn *tls.Conn) {
 		}()
 	}
 
+	legacyActivity := &activity{wheel: &l.activity}
+	defer legacyActivity.close()
 	for {
 		conn.SetReadDeadline(time.Now().Add(l.cfg.RequestReadTimeout))
 		reqData, err := readFrame(conn, l.cfg.MaxPayloadSize)
@@ -796,6 +803,9 @@ func (l *Listener) handle(conn *tls.Conn) {
 			return
 		}
 
+		if len(reqData) > 0 {
+			legacyActivity.touch(activityTick())
+		}
 		if !l.allowDevice(hs.UUID) {
 			log.Printf("[tcplistener] rate limited: uuid=%s", hs.UUID)
 			writeRespFrame(conn, StatusLimited, nil)
@@ -855,7 +865,7 @@ func (l *Listener) secureRoute(conn *tls.Conn, portraitCtx *types.ConnectionCont
 		})
 		switch result.Status {
 		case security.OperationOK:
-			_ = writeRespFrame(conn, StatusOK, result.Payload)
+			l.writeLegacyResult(conn, reqData, result.Payload)
 		case security.OperationDenied:
 			log.Printf("[tcplistener] runtime denied: %v", result.Err)
 			_ = writeRespFrame(conn, StatusBlocked, nil)
@@ -1040,6 +1050,8 @@ func (l *Listener) handleStreamV1(conn *tls.Conn, remote string, raw []byte) {
 		return
 	}
 	log.Printf("[tcplistener] stream session: connID=%s uuid=%s app=%s target=%s%s", connID, hs.UUID, appID, target, regionLog)
+	session.activity = &activity{wheel: &l.activity}
+	defer session.activity.close()
 	sessionStarted := time.Now()
 	if err := session.Run(context.Background()); err != nil {
 		log.Printf("[tcplistener] stream session end: connID=%s uuid=%s target=%s duration=%s result=error err=%v",
@@ -1175,7 +1187,14 @@ func (l *Listener) forwardWithPool(conn *tls.Conn, target string, reqData []byte
 		return
 	}
 
-	writeRespFrame(conn, StatusOK, respBytes)
+	l.writeLegacyResult(conn, reqData, respBytes)
+}
+
+func (l *Listener) writeLegacyResult(conn *tls.Conn, req, resp []byte) {
+	l.activity.bytes.Add(uint64(len(req)))
+	if writeRespFrame(conn, StatusOK, resp) == nil {
+		l.activity.bytes.Add(uint64(len(resp)))
+	}
 }
 
 // doRoundTrip: 通用 TCP 请求-响应转发

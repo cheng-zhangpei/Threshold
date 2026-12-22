@@ -1,0 +1,52 @@
+# 独立的 Operator 工作模式。先按目标集群安装只读 Discovery 身份。
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: threshold-plane-controller, namespace: threshold-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: threshold-plane-controller, namespace: threshold-system}
+rules:
+  - apiGroups: [threshold.io]
+    resources: [thresholdclusters]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, patch]
+  - apiGroups: ['']
+    resources: [services]
+    verbs: [get, list, watch, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: threshold-plane-controller, namespace: threshold-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: threshold-plane-controller}
+subjects:
+  - {kind: ServiceAccount, name: threshold-plane-controller, namespace: threshold-system}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: threshold-plane-controller, namespace: threshold-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: threshold-plane-controller}
+  template:
+    metadata:
+      labels: {app: threshold-plane-controller}
+    spec:
+      serviceAccountName: threshold-plane-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: controller
+          image: threshold-operator:local
+          imagePullPolicy: IfNotPresent
+          args: [-in-cluster, -namespace, threshold-system, -control-plane-only]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}

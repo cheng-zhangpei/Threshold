@@ -309,10 +309,11 @@ func main() {
 			CACertFile: dc.CACertFile,
 
 			// 连接池
-			MaxConns:    dc.MaxConns,
-			MaxPerHost:  dc.MaxPerHost,
-			MaxLifetime: config.ParseDuration(dc.MaxLifetime, 30*time.Minute),
-			MaxIdle:     config.ParseDuration(dc.MaxIdle, 5*time.Minute),
+			MaxConns:                dc.MaxConns,
+			BandwidthBytesPerSecond: dc.BandwidthBytesPerSecond,
+			MaxPerHost:              dc.MaxPerHost,
+			MaxLifetime:             config.ParseDuration(dc.MaxLifetime, 30*time.Minute),
+			MaxIdle:                 config.ParseDuration(dc.MaxIdle, 5*time.Minute),
 
 			// 清理
 			JanitorInterval: config.ParseDuration(dc.JanitorInterval, 30*time.Second),
@@ -366,6 +367,7 @@ func main() {
 
 		select {
 		case <-tcpListener.Ready():
+			grpcServer.SetListenerLoad(tcpListener.LoadSnapshot)
 			log.Printf("Threshold direct-connect ready on %s", tcpCfg.ListenAddr)
 		case startErr := <-tcpListenerErr:
 			if startErr == nil {
