@@ -2,6 +2,7 @@ FROM golang:1.25.10-bookworm AS build
 WORKDIR /src/operator
 COPY go.mod go.sum /src/
 COPY pkg/proto/pb/ /src/pkg/proto/pb/
+COPY pkg/ads/ /src/pkg/ads/
 COPY controlplane/ /src/controlplane/
 COPY operator/go.mod operator/go.sum ./
 COPY operator/internal/kubeaccess/ ./internal/kubeaccess/

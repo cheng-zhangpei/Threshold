@@ -7,6 +7,11 @@ service GatewayDiscovery {
   rpc Watch(WatchGatewaysRequest) returns (stream GatewaySnapshot);
 }
 message WatchGatewaysRequest {}
+// Delta ADS 单独发布负载，绑定地址版本，防止换址后混用上一代样本。
+message GatewayLoadSample {
+  string endpoint_version = 1;
+  GatewayLoad load = 2;
+}
 message GatewayEndpoint {
   uint64 member_id = 1;
   string address = 2;

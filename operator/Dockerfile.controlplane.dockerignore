@@ -13,4 +13,5 @@
 !controlplane/discovery/*.go
 !controlplane/management/*.go
 !pkg/proto/pb/*.go
+!pkg/ads/*.go
 **/*_test.go

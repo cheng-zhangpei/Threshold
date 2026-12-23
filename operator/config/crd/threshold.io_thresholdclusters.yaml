@@ -47,6 +47,15 @@ spec:
                 membership:
                   type: object
                   properties:
+                    topologyVersion:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                      description: Revision of published endpoints within this CR UID.
+                    endpointConfVersion:
+                      type: string
+                      pattern: '^[0-9]+$'
+                      description: Raft membership index observed when these endpoints were published.
                     endpoints:
                       type: array
                       maxItems: 9

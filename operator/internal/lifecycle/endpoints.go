@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -36,8 +37,17 @@ func (r *Reconciler) publishEndpoints(ctx context.Context, cr *unstructured.Unst
 	if err != nil {
 		return err
 	}
-	if found && reflect.DeepEqual(old, nodes) {
+	// Ready 和退役意图都能改变入口，却未必产生 ConfChange。
+	// 用当前 CR 的 resourceVersion 做 CAS，不能拿新读的版本覆盖另一轮已发布的入口。
+	rev, _, err := unstructured.NestedInt64(cr.Object, "status", "membership", "topologyVersion")
+	if err != nil || rev < 0 || rev == math.MaxInt64 {
+		return fmt.Errorf("discovery: invalid or exhausted topology version")
+	}
+	if rev > 0 && found && reflect.DeepEqual(old, nodes) {
 		return nil
 	}
-	return r.checkpoint(ctx, cr, "endpoints", nodes)
+	return r.patchMembership(ctx, cr, map[string]any{
+		"endpoints": nodes, "topologyVersion": rev + 1,
+		"endpointConfVersion": strconv.FormatUint(v.ConfVersion, 10),
+	})
 }

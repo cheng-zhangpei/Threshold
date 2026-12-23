@@ -66,7 +66,12 @@ func Run(ctx context.Context, client dynamic.Interface, ns, name string, hub *co
 			}
 			nodes = append(nodes, core.Endpoint{ID: id, Address: address})
 		}
-		if err = hub.Replace(nodes); err != nil {
+		rev, versioned, err := unstructured.NestedInt64(cr.Object, "status", "membership", "topologyVersion")
+		if err != nil || (versioned && rev <= 0) {
+			report(fmt.Errorf("invalid topologyVersion"))
+			return
+		}
+		if err = hub.ReplaceTopology(nodes, uint64(rev)); err != nil {
 			report(err)
 			return
 		}

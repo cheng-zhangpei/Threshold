@@ -57,14 +57,19 @@ func (r *Reconciler) checkpoint(ctx context.Context, cr *unstructured.Unstructur
 	if err != nil {
 		return err
 	}
+	return r.patchMembership(ctx, now, map[string]any{field: value})
+}
+
+// 多个相关字段在同一次 status CAS 中提交。使用计算这些字段时读到的对象版本。
+func (r *Reconciler) patchMembership(ctx context.Context, now *unstructured.Unstructured, fields map[string]any) error {
 	raw, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{"uid": string(now.GetUID()), "resourceVersion": now.GetResourceVersion()},
-		"status":   map[string]any{"membership": map[string]any{field: value}},
+		"status":   map[string]any{"membership": fields},
 	})
 	if err != nil {
 		return err
 	}
-	_, err = r.Client.Resource(crResource).Namespace(cr.GetNamespace()).Patch(ctx, cr.GetName(), types.MergePatchType, raw, metav1.PatchOptions{}, "status")
+	_, err = r.Client.Resource(crResource).Namespace(now.GetNamespace()).Patch(ctx, now.GetName(), types.MergePatchType, raw, metav1.PatchOptions{}, "status")
 	return err
 }
 

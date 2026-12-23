@@ -13,6 +13,13 @@ require (
 	sigs.k8s.io/yaml v1.6.0
 )
 
+require (
+	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
+	github.com/envoyproxy/go-control-plane/envoy v1.37.0
+	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
+	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
+)
+
 // 复用网关唯一的 gRPC 协议，避免 Operator 另造一套不兼容的控制面消息。
 replace Threshold => ..
 

@@ -57,10 +57,14 @@ func (v *view) fresh(memberID uint64, now time.Time) (Load, bool) {
 // Run 串行重建订阅，不允许旧流与新流同时发布。新流的第一份快照是完整基线，
 // 不把不同进程生成的 Epoch 当成有大小关系的数字。
 func (d *Discovery) Run(ctx context.Context, client pb.GatewayDiscoveryClient, report func(error)) {
+	d.run(ctx, func(ctx context.Context) (bool, error) { return d.watch(ctx, client) }, report)
+}
+
+func (d *Discovery) run(ctx context.Context, watch func(context.Context) (bool, error), report func(error)) {
 	defer d.current.Store(nil)
 	delay := time.Second
 	for ctx.Err() == nil {
-		received, err := d.watch(ctx, client)
+		received, err := watch(ctx)
 		if ctx.Err() != nil {
 			return
 		}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,6 +13,11 @@ import (
 // 上游必须串行交付，并已排除未就绪、未晋升或正在退役的节点。
 // 读取失败时不要调用；显式空列表才表示没有任何可用入口。
 func (h *Hub) Replace(endpoints []Endpoint) error {
+	return h.ReplaceTopology(endpoints, 0)
+}
+
+// 版本仅在同一 CR UID 内比较。换 UID 或撤回时由上游先 Replace(nil)。
+func (h *Hub) ReplaceTopology(endpoints []Endpoint, version uint64) error {
 	nodes := make([]Endpoint, 0, len(endpoints))
 	ids := make(map[uint64]bool)
 	seen := make(map[string]bool)
@@ -24,8 +30,24 @@ func (h *Hub) Replace(endpoints []Endpoint) error {
 		nodes = append(nodes, Endpoint{ID: ep.ID, Address: addr})
 	}
 	// 校验整个列表后再发布，任何一个错误都不能覆盖上一份可用快照。
-	h.publish(nodes)
-	return nil
+	var conflict error
+	h.update(func(s *resourceStore) bool {
+		if version != 0 && version <= s.current.SourceVersion {
+			if version < s.current.SourceVersion || len(nodes) != len(s.current.nodes) {
+				conflict = fmt.Errorf("discovery: stale or conflicting topology version %d", version)
+				return false
+			}
+			for _, ep := range nodes {
+				if !slices.Contains(s.current.nodes, ep) {
+					conflict = fmt.Errorf("discovery: conflicting topology version %d", version)
+					break
+				}
+			}
+			return false
+		}
+		return s.replaceTopology(nodes, version)
+	})
+	return conflict
 }
 
 // 不在控制面解析 DNS，避免把集群内部解析到的 Pod IP 下发给外部客户端。

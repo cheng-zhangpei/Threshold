@@ -4,10 +4,10 @@ package discovery
 
 import (
 	"Threshold/pkg/proto/pb"
+	"context"
 	"crypto/rand"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 )
 
@@ -20,30 +20,38 @@ type Endpoint struct {
 type Snapshot struct {
 	Epoch   string
 	Version uint64
-	nodes   []Endpoint
-	loads   map[uint64]*pb.GatewayLoad
+	// Version 是本进程的拓扑代次；SourceVersion 来自 CR（旧 CR 为零）。
+	// Revision 覆盖两类发布，LoadRound 标识采样开始顺序。
+	SourceVersion, Revision, LoadRound uint64
+	nodes                              []Endpoint
+	loads                              map[uint64]*pb.GatewayLoad
+	endpointVersions                   map[uint64]string
+	loadVersions                       map[uint64]string
 }
 
 // 订阅者共享只读快照，不能修改其他客户端尚未发送的内容。
 func (s Snapshot) Nodes() []Endpoint { return slices.Clone(s.nodes) }
 
 type Hub struct {
-	mu      sync.Mutex
-	current Snapshot
-	subs    map[chan Snapshot]struct{}
+	mu          sync.Mutex
+	store       resourceStore
+	subs        map[chan Snapshot]struct{}
+	probe       chan struct{}
+	cancelProbe context.CancelFunc
+	round       uint64
 }
 
 func NewHub() *Hub {
 	var id [16]byte
 	rand.Read(id[:])
-	return &Hub{current: Snapshot{Epoch: fmt.Sprintf("%x", id)}, subs: make(map[chan Snapshot]struct{})}
+	return &Hub{store: resourceStore{current: Snapshot{Epoch: fmt.Sprintf("%x", id)}}, subs: make(map[chan Snapshot]struct{}), probe: make(chan struct{}, 1)}
 }
 
 // 管理面只读本轮已发布成员，不注册额外的长连接订阅，也不持锁执行 RPC。
 func (h *Hub) Endpoints() []Endpoint {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.current.Nodes()
+	return h.store.current.Nodes()
 }
 
 // Subscribe 对应一条订阅流。注册和读取首份快照在同一个锁内，避免漏掉更新。
@@ -62,8 +70,8 @@ func (h *Hub) subscribe(limit int) (updates <-chan Snapshot, cancel func()) {
 	}
 	ch := make(chan Snapshot, 1)
 	h.subs[ch] = struct{}{}
-	if h.current.Version != 0 {
-		ch <- h.current
+	if h.store.current.Version != 0 {
+		ch <- h.store.current
 	}
 	h.mu.Unlock()
 	return ch, func() {
@@ -78,27 +86,35 @@ func (h *Hub) subscribe(limit int) (updates <-chan Snapshot, cancel func()) {
 
 // 采集顺序变化不是拓扑变化。只有成员身份、业务地址或可用集合变化才推送。
 func (h *Hub) publish(nodes []Endpoint) {
-	slices.SortFunc(nodes, func(a, b Endpoint) int {
-		return strings.Compare(a.Address, b.Address)
-	})
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.current.Version != 0 && slices.Equal(h.current.nodes, nodes) {
-		return
-	}
-	h.current.Version++
-	h.current.nodes = nodes
-	h.current.loads = nil
-	h.notifyLocked()
+	h.update(func(s *resourceStore) bool { return s.replaceEndpoints(nodes) })
 }
 
-func (h *Hub) notifyLocked() {
+// 两个生产者只提交已收集的数据。更新资源与通知订阅者在同一临界区，
+// 不在锁内执行网络请求。订阅者拿到完整视图，跳过中间通知也能重新计算差异。
+func (h *Hub) update(change func(*resourceStore) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	before := h.store.current.Version
+	if !change(&h.store) {
+		return
+	}
+	h.store.current.Revision++
+	if h.store.current.Version != before {
+		// 不等网络。连续变更只留一个唤醒信号，采集器醒来后读取最新拓扑。
+		if h.cancelProbe != nil {
+			h.cancelProbe()
+		}
+		select {
+		case h.probe <- struct{}{}:
+		default:
+		}
+	}
 	for ch := range h.subs {
 		// 所有写者持同一把锁。慢消费者最多积压一份完整快照，不阻塞其他订阅。
 		select {
 		case <-ch:
 		default:
 		}
-		ch <- h.current
+		ch <- h.store.current
 	}
 }

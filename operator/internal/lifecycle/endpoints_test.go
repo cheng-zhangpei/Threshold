@@ -32,7 +32,25 @@ func TestPublishEndpoints(t *testing.T) {
 		}
 	}
 	publish("", 1)
+	revision := func(want int64) {
+		t.Helper()
+		got, ok, err := unstructured.NestedInt64(cr.Object, "status", "membership", "topologyVersion")
+		if err != nil || !ok || got != want {
+			t.Fatalf("topologyVersion = %d, want %d: %v", got, want, err)
+		}
+	}
+	revision(1)
+	c.view.ConfVersion++
+	publish("", 1)
+	revision(1)
+	ready[0] = false
+	publish("", 0)
+	revision(2)
+	ready[0] = true
+	publish("", 1)
+	revision(3)
 	publish("1", 0)
+	revision(4)
 	c.view.Members[2].Learner = false
 	ready[1] = true
 	publish("", 3)

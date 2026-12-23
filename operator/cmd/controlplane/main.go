@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"flag"
+	xds "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"golang.org/x/net/netutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -173,6 +174,8 @@ func (l discoveryLimits) server(listener net.Listener, hub *discovery.Hub, creds
 	// PING 超时由 gRPC 关闭整个传输层，Watch 感知取消后注销订阅。
 	// 单个代理只需要一个 Watch；额外限制单连接并发，避免单连接创建大量 handler。
 	s := grpc.NewServer(creds, grpc.KeepaliveParams(keepalive.ServerParameters{Time: l.interval, Timeout: l.timeout}), grpc.MaxConcurrentStreams(8))
-	pb.RegisterGatewayDiscoveryServer(s, &discovery.Service{Hub: hub, MaxSubscriptions: l.subscriptions})
+	service := &discovery.Service{Hub: hub, MaxSubscriptions: l.subscriptions}
+	pb.RegisterGatewayDiscoveryServer(s, service)
+	xds.RegisterAggregatedDiscoveryServiceServer(s, service)
 	return listener, s
 }

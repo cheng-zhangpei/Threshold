@@ -57,6 +57,59 @@ func (*WatchGatewaysRequest) Descriptor() ([]byte, []int) {
 	return file_discovery_proto_rawDescGZIP(), []int{0}
 }
 
+// Delta ADS 单独发布负载，绑定地址版本，防止换址后混用上一代样本。
+type GatewayLoadSample struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	EndpointVersion string                 `protobuf:"bytes,1,opt,name=endpoint_version,json=endpointVersion,proto3" json:"endpoint_version,omitempty"`
+	Load            *GatewayLoad           `protobuf:"bytes,2,opt,name=load,proto3" json:"load,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *GatewayLoadSample) Reset() {
+	*x = GatewayLoadSample{}
+	mi := &file_discovery_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GatewayLoadSample) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GatewayLoadSample) ProtoMessage() {}
+
+func (x *GatewayLoadSample) ProtoReflect() protoreflect.Message {
+	mi := &file_discovery_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GatewayLoadSample.ProtoReflect.Descriptor instead.
+func (*GatewayLoadSample) Descriptor() ([]byte, []int) {
+	return file_discovery_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *GatewayLoadSample) GetEndpointVersion() string {
+	if x != nil {
+		return x.EndpointVersion
+	}
+	return ""
+}
+
+func (x *GatewayLoadSample) GetLoad() *GatewayLoad {
+	if x != nil {
+		return x.Load
+	}
+	return nil
+}
+
 type GatewayEndpoint struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	MemberId      uint64                 `protobuf:"varint,1,opt,name=member_id,json=memberId,proto3" json:"member_id,omitempty"`
@@ -68,7 +121,7 @@ type GatewayEndpoint struct {
 
 func (x *GatewayEndpoint) Reset() {
 	*x = GatewayEndpoint{}
-	mi := &file_discovery_proto_msgTypes[1]
+	mi := &file_discovery_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -80,7 +133,7 @@ func (x *GatewayEndpoint) String() string {
 func (*GatewayEndpoint) ProtoMessage() {}
 
 func (x *GatewayEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_discovery_proto_msgTypes[1]
+	mi := &file_discovery_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -93,7 +146,7 @@ func (x *GatewayEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GatewayEndpoint.ProtoReflect.Descriptor instead.
 func (*GatewayEndpoint) Descriptor() ([]byte, []int) {
-	return file_discovery_proto_rawDescGZIP(), []int{1}
+	return file_discovery_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *GatewayEndpoint) GetMemberId() uint64 {
@@ -132,7 +185,7 @@ type GatewayLoad struct {
 
 func (x *GatewayLoad) Reset() {
 	*x = GatewayLoad{}
-	mi := &file_discovery_proto_msgTypes[2]
+	mi := &file_discovery_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -144,7 +197,7 @@ func (x *GatewayLoad) String() string {
 func (*GatewayLoad) ProtoMessage() {}
 
 func (x *GatewayLoad) ProtoReflect() protoreflect.Message {
-	mi := &file_discovery_proto_msgTypes[2]
+	mi := &file_discovery_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -157,7 +210,7 @@ func (x *GatewayLoad) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GatewayLoad.ProtoReflect.Descriptor instead.
 func (*GatewayLoad) Descriptor() ([]byte, []int) {
-	return file_discovery_proto_rawDescGZIP(), []int{2}
+	return file_discovery_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *GatewayLoad) GetSampledUnixMs() int64 {
@@ -214,7 +267,7 @@ type GatewaySnapshot struct {
 
 func (x *GatewaySnapshot) Reset() {
 	*x = GatewaySnapshot{}
-	mi := &file_discovery_proto_msgTypes[3]
+	mi := &file_discovery_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -226,7 +279,7 @@ func (x *GatewaySnapshot) String() string {
 func (*GatewaySnapshot) ProtoMessage() {}
 
 func (x *GatewaySnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_discovery_proto_msgTypes[3]
+	mi := &file_discovery_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -239,7 +292,7 @@ func (x *GatewaySnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GatewaySnapshot.ProtoReflect.Descriptor instead.
 func (*GatewaySnapshot) Descriptor() ([]byte, []int) {
-	return file_discovery_proto_rawDescGZIP(), []int{3}
+	return file_discovery_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *GatewaySnapshot) GetEpoch() string {
@@ -268,7 +321,10 @@ var File_discovery_proto protoreflect.FileDescriptor
 const file_discovery_proto_rawDesc = "" +
 	"\n" +
 	"\x0fdiscovery.proto\x12\tthreshold\"\x16\n" +
-	"\x14WatchGatewaysRequest\"t\n" +
+	"\x14WatchGatewaysRequest\"j\n" +
+	"\x11GatewayLoadSample\x12)\n" +
+	"\x10endpoint_version\x18\x01 \x01(\tR\x0fendpointVersion\x12*\n" +
+	"\x04load\x18\x02 \x01(\v2\x16.threshold.GatewayLoadR\x04load\"t\n" +
 	"\x0fGatewayEndpoint\x12\x1b\n" +
 	"\tmember_id\x18\x01 \x01(\x04R\bmemberId\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12*\n" +
@@ -300,23 +356,25 @@ func file_discovery_proto_rawDescGZIP() []byte {
 	return file_discovery_proto_rawDescData
 }
 
-var file_discovery_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_discovery_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_discovery_proto_goTypes = []any{
 	(*WatchGatewaysRequest)(nil), // 0: threshold.WatchGatewaysRequest
-	(*GatewayEndpoint)(nil),      // 1: threshold.GatewayEndpoint
-	(*GatewayLoad)(nil),          // 2: threshold.GatewayLoad
-	(*GatewaySnapshot)(nil),      // 3: threshold.GatewaySnapshot
+	(*GatewayLoadSample)(nil),    // 1: threshold.GatewayLoadSample
+	(*GatewayEndpoint)(nil),      // 2: threshold.GatewayEndpoint
+	(*GatewayLoad)(nil),          // 3: threshold.GatewayLoad
+	(*GatewaySnapshot)(nil),      // 4: threshold.GatewaySnapshot
 }
 var file_discovery_proto_depIdxs = []int32{
-	2, // 0: threshold.GatewayEndpoint.load:type_name -> threshold.GatewayLoad
-	1, // 1: threshold.GatewaySnapshot.endpoints:type_name -> threshold.GatewayEndpoint
-	0, // 2: threshold.GatewayDiscovery.Watch:input_type -> threshold.WatchGatewaysRequest
-	3, // 3: threshold.GatewayDiscovery.Watch:output_type -> threshold.GatewaySnapshot
-	3, // [3:4] is the sub-list for method output_type
-	2, // [2:3] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 0: threshold.GatewayLoadSample.load:type_name -> threshold.GatewayLoad
+	3, // 1: threshold.GatewayEndpoint.load:type_name -> threshold.GatewayLoad
+	2, // 2: threshold.GatewaySnapshot.endpoints:type_name -> threshold.GatewayEndpoint
+	0, // 3: threshold.GatewayDiscovery.Watch:input_type -> threshold.WatchGatewaysRequest
+	4, // 4: threshold.GatewayDiscovery.Watch:output_type -> threshold.GatewaySnapshot
+	4, // [4:5] is the sub-list for method output_type
+	3, // [3:4] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_discovery_proto_init() }
@@ -330,7 +388,7 @@ func file_discovery_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_discovery_proto_rawDesc), len(file_discovery_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

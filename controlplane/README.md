@@ -1,5 +1,25 @@
 # 独立控制面原型（单集群、单副本）
 
+## 透明客户端使用 Delta ADS
+
+先升级控制面，再给已有的 threshold-transparent 动态发现命令追加
+`-discovery-protocol delta-ads`。旧客户端和默认值 `watch` 保持原有全量推送。
+两种协议共用 9443、mTLS、连接上限与订阅配额，管理口 9444 不参与。
+选择 ADS 后不会自动回退，回滚时先将客户端改回 watch 再降级控制面。
+
+这里使用标准 v3 DeltaAggregatedResources 双向流与 Threshold 自定义资源，
+不是 Envoy EDS，也不支持 SotW、按名称筛选或运行策略下发。每个客户端在同一条流上分别
+显式订阅两种类型的 `*`，资源名均为 `gateway/<member_id>`：
+
+- `threshold.GatewayEndpoint`：成员 ID 与业务地址，不含负载。
+- `threshold.GatewayLoadSample`：采样及对应端点版本。只有匹配已发布端点的样本参与打分。
+
+每种类型只保留一个待确认批次。整批校验成功后更新缓存并 ACK；NACK 保留上次版本，
+同一流不会立即重发相同的被拒版本。重连时客户端上报已有版本，服务端补发增删改。
+首次空响应表示当前没有差异；移除全部资源必须显式列出 removed_resources。
+每 20 秒发送拓扑确认（无变化时为空增量），一分钟没有合法拓扑响应则重连，旧视图到期后停止新选址。
+负载仍按原采样时间独立过期。ADS 不改变 Raft 成员资格、应用策略或存量连接。
+
 ## 由 Operator 部署（可选）
 
 现有业务 Operator 保持 -membership -publish-endpoints。另用同一 Operator 镜像
@@ -113,7 +133,21 @@ go build -o /tmp/threshold-transparent ./cmd/threshold-transparent
 
 peers 的主机名必须与 Operator 发布的业务入口主机名一致，端口使用管理端口。
 可预配未来的扩容节点。未配置、查询失败、成员 ID 不符或旧 Server 不提供指标时，
-该成员负载未知，仍可参与本地选址。每 5 秒并行查询，单轮预算 2 秒。
+该成员负载未知，仍可参与本地选址。每 5 秒并行查询，单轮预算 2 秒；
+开启观测后，拓扑更新还会立即唤醒采集器，不等下一次定时器。
+
+### 拓扑优先与版本边界
+
+先更新 CRD，再更新 Operator、控制面和动态客户端。Operator 在同一次 status
+写入中发布 membership.endpoints、topologyVersion（同一 CR UID 下的入口版本）
+和 endpointConfVersion（发布时观察到的 Raft 成员配置索引，仅用于诊断）。
+Pod Ready 或退役意图可以改变入口而不改变成员索引。旧 CR 没有版本时仍按名单比较。
+
+控制面看见新拓扑就先撤回旧样本、发布新名单、取消上一轮 RPC。突发更新合并成一次
+唤醒，采集器重读最新名单。合并时核对本地拓扑代次和采样轮次；过期批次直接丢弃。
+Hub 的 Revision 只在进程内排序，订阅者最多暂存一份完整快照。ADS 仍按资源求差，
+客户端同时检查响应的 epoch:拓扑代次和样本的端点版本。此约束仅针对已经观察到的
+入口，不消除 Kubernetes 事件传播延迟，也不保证各节点的指标在同一瞬间采集。
 
 只统计 TCP Listener：capacity 是准入上限，occupied 包含握手中与空闲连接。
 active_10s 是当前秒和过去九个整秒内有活动且尚未关闭的连接数；

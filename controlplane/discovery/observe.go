@@ -14,24 +14,34 @@ type ReadStatus func(context.Context, Endpoint) (*pb.ClusterStatusResponse, erro
 func (h *Hub) Observe(ctx context.Context, read ReadStatus) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
-	for {
-		h.sample(ctx, read)
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
+		case <-h.probe:
 		case <-tick.C:
 		}
+		h.sample(ctx, read)
 	}
 }
 
 func (h *Hub) sample(parent context.Context, read ReadStatus) {
 	h.mu.Lock()
-	base := h.current
-	h.mu.Unlock()
-	if len(base.nodes) == 0 {
+	// 取快照和消费唤醒信号必须在同一临界区，防止误吞下一版拓扑的通知。
+	select {
+	case <-h.probe:
+	default:
+	}
+	base := h.store.current
+	if len(base.nodes) == 0 || parent.Err() != nil {
+		h.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	h.cancelProbe = cancel
+	h.round++
+	round := h.round
+	h.mu.Unlock()
 	defer cancel()
 	var wg sync.WaitGroup
 	rows := make([]*pb.GatewayLoad, len(base.nodes))
@@ -58,15 +68,16 @@ func (h *Hub) sample(parent context.Context, read ReadStatus) {
 			loads[base.nodes[i].ID] = v
 		}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	// 缩容、换 ID 或换地址期间返回的旧批次整批丢弃。失败的成员不继承旧值。
-	if parent.Err() != nil || base.Version != h.current.Version {
-		return
-	}
-	if len(loads) == 0 && len(h.current.loads) == 0 {
-		return
-	}
-	h.current.loads = loads
-	h.notifyLocked()
+	h.update(func(s *resourceStore) bool {
+		// 取消只能尽快中断 RPC；真正的合并条件是拓扑未变且没有更新的轮次。
+		if round != h.round {
+			return false
+		}
+		h.cancelProbe = nil
+		if parent.Err() != nil || !s.replaceLoads(base.Version, loads) {
+			return false
+		}
+		s.current.LoadRound = round
+		return true
+	})
 }

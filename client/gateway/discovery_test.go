@@ -4,6 +4,7 @@ import (
 	"Threshold/controlplane/discovery"
 	"Threshold/pkg/proto/pb"
 	"context"
+	xds "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"net"
@@ -13,6 +14,11 @@ import (
 )
 
 func TestReconnectAndWithdraw(t *testing.T) {
+	t.Run("Watch", func(t *testing.T) { testReconnect(t, false) })
+	t.Run("DeltaADS", func(t *testing.T) { testReconnect(t, true) })
+}
+
+func testReconnect(t *testing.T, ads bool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	start := func(addr string) (*discovery.Hub, string, *grpc.Server) {
@@ -23,6 +29,7 @@ func TestReconnectAndWithdraw(t *testing.T) {
 		h := discovery.NewHub()
 		s := grpc.NewServer()
 		pb.RegisterGatewayDiscoveryServer(s, &discovery.Service{Hub: h})
+		xds.RegisterAggregatedDiscoveryServiceServer(s, &discovery.Service{Hub: h})
 		go s.Serve(l)
 		t.Cleanup(s.Stop)
 		return h, l.Addr().String(), s
@@ -34,7 +41,11 @@ func TestReconnectAndWithdraw(t *testing.T) {
 	}
 	defer conn.Close()
 	d := &Discovery{}
-	go d.Run(ctx, pb.NewGatewayDiscoveryClient(conn), nil)
+	if ads {
+		go d.RunADS(ctx, conn, "client-1", nil)
+	} else {
+		go d.Run(ctx, pb.NewGatewayDiscoveryClient(conn), nil)
+	}
 	wait := func(n int, old string) *view {
 		t.Helper()
 		until := time.Now().Add(8 * time.Second)
@@ -54,7 +65,7 @@ func TestReconnectAndWithdraw(t *testing.T) {
 		t.Fatal(e)
 	}
 	first := wait(2, "")
-	// 用可控的网关采样值，经过真实 Watch 流验证同版本的负载刷新。
+	// 两种协议必须使用相同的拓扑版本与负载新鲜度语义。
 	sampling, stop := context.WithCancel(ctx)
 	defer stop()
 	go h.Observe(sampling, func(_ context.Context, ep discovery.Endpoint) (*pb.ClusterStatusResponse, error) {

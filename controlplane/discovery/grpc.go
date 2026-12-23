@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"Threshold/pkg/proto/pb"
+	xds "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -12,6 +13,7 @@ import (
 // 即使 Send 被慢客户端阻塞，Hub 仍可为其他订阅者更新快照。
 type Service struct {
 	pb.UnimplementedGatewayDiscoveryServer
+	xds.UnimplementedAggregatedDiscoveryServiceServer
 	Hub              *Hub
 	MaxSubscriptions int
 }

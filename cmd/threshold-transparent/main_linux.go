@@ -26,6 +26,7 @@ func main() {
 	target := flag.String("target", "127.0.0.1:18080", "仅允许此原始 IPv4:端口")
 	gatewayAddr := flag.String("gateway", "", "Threshold Listener 的 IPv4:端口")
 	discoveryAddr := flag.String("discovery", "", "订阅服务 host:port，与 -gateway 二选一")
+	protocol := flag.String("discovery-protocol", "watch", "发现协议：watch 或 delta-ads")
 	discoveryName := flag.String("discovery-name", "", "订阅服务证书名称，默认使用订阅地址主机名")
 	rate := flag.Int("dial-rate", 50, "本进程每秒发起的网关建连次数，均匀放行")
 	queue := flag.Int("dial-queue", 64, "最多同时等待拨号的连接数，含队首")
@@ -129,7 +130,15 @@ func main() {
 		defer conn.Close()
 		d := gateway.NewDiscovery(admission)
 		p.Client.Gateways.Discovery = d
-		go d.Run(context.Background(), pb.NewGatewayDiscoveryClient(conn), func(err error) { log.Printf("[discovery] reconnect: %v", err) })
+		report := func(err error) { log.Printf("[discovery] %v", err) }
+		switch *protocol {
+		case "watch":
+			go d.Run(context.Background(), pb.NewGatewayDiscoveryClient(conn), report)
+		case "delta-ads":
+			go d.RunADS(context.Background(), conn, p.Client.UUID, report)
+		default:
+			log.Fatal("未知发现协议")
+		}
 	}
 	l, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(local))
 	if err != nil {
