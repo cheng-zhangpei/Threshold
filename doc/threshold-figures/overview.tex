@@ -1,0 +1,35 @@
+% XeLaTeX · 在本目录编译
+\documentclass[border=0pt]{standalone}
+\input{preamble.tex}
+% ===== TUNABLES =====
+\def\figwidth{183mm}
+\def\figheight{187mm}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=-1mm]
+\fill[night] (0,0) rectangle (\figwidth,-\figheight);
+\draw[dashed,rounded corners=10pt,linegray] (2,3) rectangle (181,142);
+\boxat{91.5}{25}{170}{36}{mint}{}
+\node at (91.5,13) {\bfseries Kubernetes · 同一命名空间中的 Operator};
+\draw[linegray] (10,18)--(173,18);
+\node at (49,30) {\bfseries 业务管理实例\\协调 StatefulSet 与 Raft\\发布各集群入口到 CR};
+\node at (134,30) {\bfseries 控制面部署实例\\按 CR 部署控制面\\Deployment 与 Service};
+\foreach \x/\id/\clients/\pick in {44/A/{1、2}/2,132/B/{3、4}/1}{
+\begin{scope}[shift={(\x,0)}]
+\draw[link=mint,dashed] (-24,45)--(-24,59);
+\node at (0,52) {按 CR \id\ 协调};
+\boxat{0}{78}{76}{34}{azure}{}
+\node at (0,68) {\bfseries ThresholdCluster \id};
+\draw[azure] (-23,79)--(23,79);
+\foreach \i in {1,2,3}{\node[rounded corners=4pt,draw=azure,fill=night,minimum width=17mm,minimum height=9mm] at ({23*(\i-2)},79) {\id\i};}
+\node at (0,89) {独立 Raft 组 \id};
+\draw[both] (-24,97)--(-24,114);
+\node at (1,105.5) {读取入口与负载\\提交管理变更};
+\boxat{0}{126}{76}{20}{amber}{\bfseries 控制面 \id\\发现与管理}
+\draw[both] (-24,144)--(-24,160);
+\node at (1,152) {订阅 \id\\下发 \id\ 的名单};
+\boxat{0}{172}{76}{20}{linegray}{Client \clients\ 等\\本地选址 $\rightarrow$ \id\pick}
+\draw[link=azure,rounded corners=3pt] (39,172)--(44,172)--(44,79)--(39,79);
+\node[fill=night,text=azure] at (44,124) {业\\务\\直\\连};
+\end{scope}}
+\end{tikzpicture}
+\end{document}

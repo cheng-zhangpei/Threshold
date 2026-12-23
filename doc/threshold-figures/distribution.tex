@@ -1,0 +1,22 @@
+% XeLaTeX · 在本目录编译
+\documentclass[border=0pt]{standalone}
+\input{preamble.tex}
+% ===== TUNABLES =====
+\def\figwidth{183mm}
+\def\figheight{146mm}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=-1mm]
+\fill[night] (0,0) rectangle (\figwidth,-\figheight);
+\boxat{91.5}{17}{172}{25}{mint}{\bfseries Discovery Hub · 共享最新完整快照\\当前入口：A、C、D \quad 已有地址版本不变}
+\foreach \x/\who/\known/\change in {46/甲/{A、B、C}/{删除 B，新增 D},137/乙/{A、C}/{新增 D}}{
+\begin{scope}[shift={(\x,0)}]
+\draw[link=mint] (0,31)--(0,44);
+\boxat{0}{55}{80}{19}{linegray}{\bfseries 订阅流\who · 待发队列\\容量 1，覆盖未消费的旧快照}
+\draw[info] (0,66)--(0,79);
+\boxat{0}{91}{80}{21}{amber}{\bfseries Delta ADS · 对照确认记录\\已确认的入口：\known}
+\draw[info] (-25,103)--(-25,121);
+\node at (3,112) {\change};
+\boxat{0}{132}{80}{18}{azure}{\bfseries 客户端\who\\更新后：A、C、D}
+\end{scope}}
+\end{tikzpicture}
+\end{document}

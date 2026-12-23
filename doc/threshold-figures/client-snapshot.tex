@@ -1,0 +1,32 @@
+% XeLaTeX · 在本目录编译
+\documentclass[border=0pt]{standalone}
+\input{preamble.tex}
+% ===== TUNABLES =====
+\def\figwidth{183mm}
+\def\figheight{184mm}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=-1mm]
+\fill[night] (0,0) rectangle (\figwidth,-\figheight);
+\boxat{91.5}{16}{172}{22}{mint}{\bfseries Client · 当前选址视图 V10\\候选 A、B、C，使用 V10 的有效负载}
+\foreach \x/\first/\action/\second/\result in {
+46/{负载先到}/{校验后暂存 V11 样本}/{收到 V11 拓扑}/{取出版本匹配的样本},
+137/{拓扑先到}/{撤回 C，新增 D}/{收到 V11 负载}/{只补齐版本匹配的样本}}{
+\begin{scope}[shift={(\x,0)}]
+\draw[info] (-24,29)--(-24,45);
+\node at (2,37) {V11 · \first};
+\ifnum\x=46
+\boxat{0}{60}{80}{26}{amber}{\bfseries \action\\继续使用 V10 的 A、B、C\\不替换当前负载}
+\else
+\boxat{0}{60}{80}{26}{mint}{\bfseries \action\\立即使用 V11 的 A、B、D\\负载未知，按本地计数选址}
+\fi
+\draw[info] (-24,75)--(-24,91);
+\node at (2,83) {\second};
+\boxat{0}{102}{80}{18}{linegray}{\result}
+\draw[link=azure] (0,113)--(0,125);
+\end{scope}}
+\boxat{91.5}{137}{172}{20}{azure}{\bfseries 原子发布 · V11 选址视图\\候选 A、B、D，缺少读数的节点仍可参与选址}
+\draw[link=azure] (46,149)--(46,159);
+\boxat{46}{170}{80}{18}{azure}{\bfseries 新连接\\只从 A、B、D 中选}
+\boxat{137}{170}{80}{18}{linegray}{\bfseries 已经连上 C 的会话\\不因视图切换而主动断开}
+\end{tikzpicture}
+\end{document}

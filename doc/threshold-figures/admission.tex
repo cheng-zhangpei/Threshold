@@ -1,0 +1,27 @@
+% XeLaTeX · 在本目录编译
+\documentclass[border=0pt]{standalone}
+\input{preamble.tex}
+% ===== TUNABLES =====
+\def\figwidth{183mm}
+\def\figheight{168mm}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=-1mm]
+\fill[night] (0,0) rectangle (\figwidth,-\figheight);
+\boxat{91.5}{15}{172}{21}{mint}{\bfseries 同一把锁内：读取视图、选择 B、预占连接\\B 的 Pending 加 1，随后释放账本锁}
+\draw[link=azure] (48,28)--(48,41);
+\boxat{48}{54}{85}{22}{azure}{\bfseries 解析 DNS，再排队等放行\\默认每 20 ms 放行一次}
+\draw[link=azure] (48,67)--(48,78);
+\boxat{48}{91}{85}{22}{azure}{\bfseries 复核成员 ID 和地址\\TCP、TLS 与 v3 握手}
+\draw[info] (92,54)--(110,54);
+\draw[info] (92,91)--(110,91);
+\boxat{145}{54}{65}{22}{amber}{解析失败、队满或超时\\由 Acquire 归还预占}
+\boxat{145}{91}{65}{22}{amber}{复核失败或握手失败\\尚未转为 Open}
+\draw[link=azure] (48,104)--(48,115);
+\draw[info] (145,104)--(145,115);
+\boxat{48}{127}{85}{20}{mint}{\bfseries 握手成功，进入双向转发\\Pending 减 1，Open 加 1}
+\boxat{145}{127}{65}{20}{amber}{\bfseries 建连失败的最终账目\\Pending 减 1，Open 不变}
+\draw[link=azure] (48,139)--(48,149);
+\boxat{48}{157}{85}{13}{linegray}{会话结束，Open 减 1}
+\node at (145,156) {每份预占只释放一次};
+\end{tikzpicture}
+\end{document}

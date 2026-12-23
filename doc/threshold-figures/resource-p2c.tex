@@ -1,0 +1,21 @@
+% XeLaTeX · 在本目录编译
+\documentclass[border=0pt]{standalone}
+\input{preamble.tex}
+% ===== TUNABLES =====
+\def\figwidth{183mm}
+\def\figheight{153mm}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=-1mm]
+\fill[night] (0,0) rectangle (\figwidth,-\figheight);
+\boxat{46}{17}{81}{24}{mint}{\bfseries 全局观测 · 按网关采样\\容量、占用、活跃连接\\转发速率与带宽参考值}
+\boxat{137}{17}{81}{24}{amber}{\bfseries 本地账本 · 按成员记账\\待建连接 Pending\\已建连接 Open 与接收时基线}
+\draw[link=mint] (46,31)--(46,42);
+\draw[info] (137,31)--(137,42);
+\boxat{91.5}{55}{172}{22}{linegray}{\bfseries Resource P2C · 先排除已知满载节点，再随机抽两台\\两台样本都有效时，比较各自较高的那一项压力}
+\foreach \x/\id/\n/\conn/\traffic/\score in {46/A/50/31/80/80,137/B/70/54/20/54}{
+\draw[link=azure] (\x,68)--(\x,80);
+\boxat{\x}{98}{81}{32}{azure}{\bfseries 网关 \id\quad 占用 \n\,/\,100\\连接压力 \conn\% \quad 流量压力 \traffic\%\\[3pt]\bfseries 综合压力 \score\%}}
+\draw[link=azure] (137,116)--(137,127);
+\boxat{91.5}{139}{172}{20}{mint}{\bfseries 本次选 B，并立即增加 B 的 Pending\\A 虽然连接更少，但流量压力更高}
+\end{tikzpicture}
+\end{document}
