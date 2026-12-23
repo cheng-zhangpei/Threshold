@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Threshold · 网关控制台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fb;color:#172641;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+header{background:#fff;border-bottom:1px solid #dfe5ee}
+.wrap{width:min(1140px,92%);margin:auto}
+.bar,.row,nav,.brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bar{gap:46px;min-height:68px}
+.brand{font-size:21px;font-weight:700;letter-spacing:-.8px;gap:9px}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid #cdd6e5;border-radius:8px;padding:9px 13px;background:white}
+button{cursor:pointer;font-weight:600}
+button:hover,button[aria-pressed=true]{border-color:#345de1;color:#244cc9;background:#f2f6ff}
+button:focus-visible,input:focus,select:focus,textarea:focus{outline:3px solid #90b1ff;outline-offset:2px}
+nav button{border:0;border-radius:0;padding:22px 12px;color:#586883}
+nav button[aria-current],nav button:hover{box-shadow:inset 0 -3px #305adc;color:#2856d9;background:white}
+.tag{margin-left:auto;background:#fff5db;color:#895310;border-radius:6px;font-size:12px;padding:4px 10px;font-weight:600}
+main{padding:30px 0 55px}
+h1,h2,p{margin:0}
+h1{font-size:26px;letter-spacing:-.6px}
+h2{font-size:17px;display:flex;align-items:center;gap:10px;margin-bottom:16px}
+h2 svg{color:#335ce1}
+p,small,.muted{color:#586984;font-size:13px}
+code,pre,.mono{font:13px/1.65 Consolas,monospace;overflow-wrap:anywhere}
+.grid,#clusters{display:grid;gap:18px;margin:18px 0;grid-template-columns:1.35fr 1fr}
+#clusters{grid-template-columns:repeat(3,minmax(0,1fr))}
+article,#clusters button,dialog{background:white;border:1px solid #dfe5ee;border-radius:14px;box-shadow:0 2px 4px #17264104;padding:23px;min-width:0}
+#clusters button{text-align:left;font-weight:400;padding:17px 20px}
+#clusters button[aria-pressed=true],#clusters button:hover{background:#f0f5ff;border-color:#3864eb;box-shadow:inset 0 0 0 1px #3864eb}
+#clusters strong{font-size:17px}
+#clusters code{color:#53617b;display:block;margin:6px 0}
+.status{color:#087258;font-size:12px;margin-left:auto}
+.status:before{content:"";display:inline-block;width:7px;height:7px;background:#10ae80;border-radius:50%;margin-right:6px}
+label{display:block;font-weight:600;font-size:13px;margin:12px 0 5px}
+input,select,textarea{width:100%;min-width:0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.tail{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:18px}
+.primary,.primary:hover{background:#2c56d6;border-color:#2c56d6;color:white}
+.primary:hover{background:#1d43b4}
+#nodes{display:flex;gap:6px;margin:12px 0 19px}
+#nodes span{border:1px solid #abc6ff;color:#315ecb;background:#edf4ff;flex:1;border-radius:7px;font:600 13px/39px Consolas,monospace;text-align:center}
+#nodes span:first-child{background:#315bd6;color:white}
+#choices{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:6px 0 16px}
+#choices button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #335ce1}
+#log li{display:flex;flex-wrap:wrap;gap:8px 20px;padding:12px 0;border-top:1px solid #e6ebf2;overflow-wrap:anywhere}
+#log{padding:0;margin:0;max-height:240px;overflow:auto}
+textarea{resize:vertical}
+pre{background:#15243e;color:#e3ecff;white-space:pre-wrap;padding:18px;border-radius:9px}
+dialog{width:min(490px,92%);color:inherit;box-shadow:0 18px 100px #0d1b3b33}
+dialog::backdrop{background:#0e1d3d66}
+[hidden]{display:none!important}
+@media(max-width:800px){
+.grid,#clusters{grid-template-columns:1fr;gap:10px}
+.bar{padding-top:14px;gap:10px}
+nav{order:3;width:100%}
+nav button{padding:10px}
+#clusters button{padding:10px 15px}
+#clusters code{display:inline;margin-right:10px}
+main{padding-top:18px}
+article{padding:17px}
+}
+@media(max-width:490px){.pair{grid-template-columns:1fr;gap:0}.tag{font-size:11px}.brand{font-size:18px}}
+</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<div class="brand"><svg width="33" height="33" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#305ada"/><path d="M7 10H27M11 16H23M17 16V26" stroke="white" stroke-width="3.5"/></svg>Threshold</div>
+<nav><button id="global" aria-current="page">集群总览</button><button id="agent">Agent 工作台</button></nav>
+<span class="tag">离线演示 · 模拟数据</span>
+</div></header>
+<main class="wrap">
+<h1 id="heading">网关集群</h1>
+<p>选择 ThresholdCluster 切换控制面。所有变更仅保存在当前页面，刷新后重置。</p>
+<div id="clusters" role="group" aria-label="选择集群"></div>
+<section id="overview">
+<div class="grid">
+<article>
+<h2><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 20 20"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>App 路由策略</h2>
+<form id="policy">
+<label for="app">应用 ID</label><select id="app"></select>
+<div class="pair">
+<div><label for="domain">匹配域名</label><input id="domain" required maxlength="150" pattern="[a-z0-9]+(?:-[a-z0-9]+)*(\.[a-z0-9]+(?:-[a-z0-9]+)*)+" title="例如 orders.example"></div>
+<div><label for="path">路径</label><input id="path" required maxlength="120" pattern="/[a-zA-Z0-9_\/\-]*" title="以 / 开头，仅限字母、数字、下划线、斜线和短横线"></div>
+</div>
+<label for="backend">后端地址</label><input id="backend" required maxlength="160" pattern="[a-z0-9]+(?:-[a-z0-9]+)*(\.[a-z0-9]+(?:-[a-z0-9]+)*)*:[1-9][0-9]{0,4}" title="例如 orders.svc:8080">
+<div class="tail"><small id="owner"></small><button class="primary">预览策略变更</button></div>
+</form>
+</article>
+<article>
+<h2><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 20 20"><path d="M10 2 1 7l9 5 9-5zM1 11l9 5 9-5M1 15l9 4 9-4"/></svg>集群扩缩容</h2>
+<div class="row"><strong id="count"></strong><small>深蓝色为 Leader</small></div>
+<div id="nodes"></div>
+<strong>目标副本数</strong> <code class="muted">spec.replicas</code>
+<div role="group" aria-label="目标副本数" id="choices"></div>
+<p>仅修改 ThresholdCluster CR，由 Operator 逐个协调 Pod 和 Raft 成员，不直接修改 StatefulSet。</p>
+<div class="tail"><small id="quorum"></small><button class="primary" id="scale">预览扩缩容</button></div>
+</article>
+</div>
+</section>
+<section id="workspace" hidden>
+<div class="grid">
+<article>
+<h2>描述策略需求</h2>
+<p id="scope"></p>
+<label for="request">自然语言 · 本地规则解析</label>
+<textarea id="request" rows="4" maxlength="280" placeholder="将 orders 的路径改为 /v2"></textarea>
+<div class="tail"><button id="example">填入示例</button><button id="generate" class="primary">生成草案</button></div>
+</article>
+<article>
+<h2>策略草案</h2>
+<pre id="draft" aria-live="polite"></pre>
+<p>仅供人工核对，不会执行。需要变更时，请回到集群总览手动编辑并确认。</p>
+</article>
+</div>
+<article><h2>插件工作流 <span class="tag">规划中 · 未接入</span></h2>
+<p>需求解析 → 生成插件 → 隔离验证 → 人工审批 → Sidecar 部署。当前未连接模型、构建环境或集群。</p></article>
+</section>
+<article style="margin-top:18px"><h2>模拟审计记录 <small>全部集群 · 本次会话</small></h2>
+<ul id="log" aria-live="polite"><li class="muted">暂无变更。确认模拟变更后，记录将显示在这里。</li></ul>
+</article>
+</main>
+<dialog id="preview" aria-labelledby="title">
+<h2 id="title"></h2><p id="destination"></p>
+<pre id="diff"></pre><p id="warning"></p>
+<div class="tail"><button id="cancel" autofocus>关闭</button><button class="primary" id="confirm">确认模拟变更</button></div>
+</dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const clusters=['east','west','test'].map((zone,i)=>({
+  name:'gateway-'+zone, cp:'cp-'+zone+'.svc', replicas:[5,3,3][i],
+  apps:Object.fromEntries(['orders','catalog'].map(id=>[id,{
+    domain:id+'.'+zone+'.example',path:'/v1',backend:id+'.'+zone+'.svc:8080'
+  }]))
+}));
+let current=clusters[0], target, pending, records=0;
+const fields=['domain','path','backend'];
+function loadApp(){
+  for(const key of fields) $(key).value=current.apps[$('app').value][key];
+  $('backend').setCustomValidity('');
+}
+function choose(n){
+  target=n;
+  for(const btn of $('choices').children) btn.setAttribute('aria-pressed',Number(btn.textContent)===n);
+  $('quorum').textContent='目标多数派 · '+Math.ceil(n/2)+' / '+n;
+}
+function resetDraft(){
+  $('draft').textContent='等待需求，例如：将 orders 的路径改为 /v2';
+}
+function render(){
+  $('clusters').replaceChildren(...clusters.map(c=>{
+    const btn=document.createElement('button');
+    btn.setAttribute('aria-pressed',c===current);
+    btn.innerHTML='<span class="row"><strong>'+c.name+'</strong><span class="status">模拟就绪</span></span><code>控制面 · '+c.cp+'</code><small>'+c.replicas+' 个副本　2 个应用</small>';
+    btn.onclick=()=>{
+      if(c===current)return;
+      current=c;
+      $('request').value='';
+      $('app').selectedIndex=0;
+      render();
+      $('clusters').children[clusters.indexOf(c)].focus();
+    };
+    return btn;
+  }));
+  loadApp();
+  $('owner').textContent='控制面托管 · '+current.cp;
+  $('count').textContent=current.replicas+' / '+current.replicas+' 成员就绪';
+  $('nodes').innerHTML=Array.from({length:current.replicas},(_,i)=>'<span>0'+i+'</span>').join('');
+  choose(current.replicas);
+  $('scope').textContent=current.name+' · 支持将 orders 或 catalog 的路径改为指定值。';
+  resetDraft();
+}
+for(const id of Object.keys(current.apps)) $('app').add(new Option(id,id));
+$('app').onchange=loadApp;
+for(const n of [3,5,7,9]){
+  const btn=document.createElement('button');
+  btn.textContent=n;
+  btn.onclick=()=>choose(n);
+  $('choices').append(btn);
+}
+for(const id of ['global','agent']) $(id).onclick=()=>{
+  $('overview').hidden=id==='agent';
+  $('workspace').hidden=id==='global';
+  $('heading').textContent=id==='agent'?'Agent 工作台':'网关集群';
+  document.querySelector('nav [aria-current]').removeAttribute('aria-current');
+  $(id).setAttribute('aria-current','page');
+};
+function preview(label,route,changes,apply,note){
+  $('title').textContent=label;
+  $('destination').textContent=current.name+' · '+route;
+  $('diff').textContent=changes||'没有变更，请先修改目标值。';
+  $('warning').textContent=note+' 仅模拟，不发送请求。';
+  $('confirm').hidden=!changes;
+  pending=changes?()=>{
+    apply();
+    const item=document.createElement('li');
+    const time=document.createElement('code');
+    time.textContent=new Date().toLocaleTimeString();
+    item.append(time,current.name+' · '+label+' · '+changes.replaceAll('\n','；'));
+    if(!records++) $('log').replaceChildren();
+    $('log').prepend(item);
+    $('log').scrollTop=0;
+    render();
+  }:null;
+  $('preview').showModal();
+}
+$('cancel').onclick=()=>$('preview').close();
+$('preview').onclose=()=>{pending=null};
+$('confirm').onclick=()=>{
+  if(pending)pending();
+  $('preview').close();
+};
+$('backend').oninput=()=>$('backend').setCustomValidity('');
+$('policy').onsubmit=e=>{
+  e.preventDefault();
+  if(Number($('backend').value.split(':')[1])>65535){
+    $('backend').setCustomValidity('端口不能超过 65535');
+    $('backend').reportValidity();
+    return;
+  }
+  const id=$('app').value, before=current.apps[id];
+  const after=Object.fromEntries(fields.map(k=>[k,$(k).value]));
+  const changes=fields.filter(k=>before[k]!==after[k]).map(k=>k+'s: '+before[k]+' → '+after[k]).join('\n');
+  preview('App 策略 · '+id,current.cp+' / UpsertApp',changes,()=>current.apps[id]=after,'请核对路由匹配范围和后端地址。');
+};
+$('scale').onclick=()=>{
+  const n=target,old=current.replicas;
+  preview('集群扩缩容','ThresholdCluster → Operator',old===n?'':'spec.replicas: '+old+' → '+n,
+    ()=>current.replicas=n,n<old?'缩容将降低容错能力，需逐个移除成员。':'实际扩容需启用成员协调并等待新成员追平日志。');
+};
+$('request').oninput=resetDraft;
+$('example').onclick=()=>{
+  $('request').value='将 orders 的路径改为 /v2';
+  resetDraft();
+};
+$('generate').onclick=()=>{
+  const match=$('request').value.trim().match(/^(?:将|把)\s*(orders|catalog)\s*的?路径(?:改为|修改为|设置为)\s*(\/[a-zA-Z0-9_/-]{0,119})[。]?$/);
+  if(!match){
+    $('draft').textContent='无法确定变更范围，未生成草案。请参照示例，仅描述单个应用的路径变更。';
+    return;
+  }
+  const [,id,path]=match;
+  $('draft').textContent='只读草案 · '+current.name+'\nApp: '+id+'\npaths: '+current.apps[id].path+' → '+path;
+};
+render();
+</script>
+</body>
+</html>
