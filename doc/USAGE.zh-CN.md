@@ -39,6 +39,8 @@ mkdir -p bin
 go build -o bin/threshold-server ./cmd/server
 go build -o bin/adminctl ./cmd/adminctl
 go build -o bin/threshold-client ./cmd/client
+go build -o bin/threshold-navigator ./cmd/threshold-navigator
+(cd operator && go build -o ../bin/threshold-controlplane ./cmd/controlplane)
 go build -o bin/threshold-semantic-plugin ./cmd/semantic-plugin
 (cd operator && go build -o ../bin/threshold-operator ./cmd/operator)
 ```
@@ -74,6 +76,34 @@ curl --socks5-hostname 127.0.0.1:1080 http://YOUR_AUTHORIZED_BACKEND:PORT/
 管理员要先登记客户端的 UUID/OS/IP 等匹配事实，并设置所需认证模式。认证成功不意味着目标被授权；Target 必须匹配受控 App/backend。
 
 **Mode3：**使用 `libthreshold/` 构建 Linux 动态库，通过 LD_PRELOAD 接入应用。Hook 代理的是 TCP，v3 是握手与能力协商，Stream V1 是传输能力；不把一个 Chunk 当作一次业务操作。现有[端到端脚本](../scripts/e2e_mode3_stream_v1.sh)是可执行参考，要求 Linux、CMake、C 编译器、OpenSSL 开发库、Python3、redis-server，且 `bin/server-linux` 和 `bin/adminctl-linux` 已构建。它会创建临时配置、材料和测试进程，不是生产启动脚本；其固定端口须空闲。
+
+### Linux 透明代理：选择发现入口
+
+[架构图](Threshold-控制面复盘.md)中的客户端使用独立的本地代理，不要求应用加载动态库。先在 Linux 编译，预览规则（不修改系统）：
+
+```bash
+go build -o bin/threshold-transparent ./cmd/threshold-transparent
+scope=client/intercept/iptables/scope.example.yaml
+./bin/threshold-transparent -scope "$scope" -rules preview
+```
+
+复制并核对范围文件中的应用 UID、目标端口和代理端口。以下参数三选一：
+
+| 用途 | 参数示例 |
+| --- | --- |
+| 固定网关 | `-gateway 127.0.0.1:8443 -server-name gateway.example.test` |
+| 固定控制面，集群内选址 | `-discovery cp.example.test:9443 -server-name gateway.example.test` |
+| 跨集群分配 | `-navigator nav.example.test:9445` |
+
+以下示例使用第三种。先按 [Navigator 指南](../navigator/README.md) 配好目录和证书；设备证书 CN 为 UUID，授权目标要与拦截范围一致。根证书包要覆盖引导、发现和网关服务。
+
+```bash
+./bin/threshold-transparent -scope "$scope" -navigator nav.example.test:9445 \
+  -discovery-protocol delta-ads -gateway-policy resource-p2c \
+  -ca roots.pem -cert device.crt -key device.key
+```
+
+默认发现协议是全量 Watch，Delta ADS 只发送资源变化。确认分配成功、能解析并访问网关地址后，再按 [iptables 指南](../client/intercept/iptables/README.md) 安装规则。用匹配 UID 的应用请求获准目标并核对后端响应，结束时先撤规则再停代理。Navigator 根路径是管理员只读监控页，不能用普通设备证书打开。
 
 ## 当前源码的 Kubernetes 部署
 
@@ -140,12 +170,23 @@ kubectl -n threshold-system get pods,pvc,svc
 kubectl set image --local -f operator/config/install/deployment-runtime.yaml \
   operator="$OPERATOR_IMAGE" -o yaml | kubectl apply -f -
 kubectl -n threshold-system patch deployment threshold-operator --type=json \
-  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"-membership"}]'
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"-membership"},{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"-publish-endpoints"}]'
 kubectl -n threshold-system rollout status deployment/threshold-operator --timeout=180s
 kubectl -n threshold-system logs deployment/threshold-operator --tail=50
 ```
 
 它仍然是同一个 Operator：现在启用资源写入、管理凭据和逐成员协调。不要在此后重新 apply 不带 `-membership` 的旧部署文件。新版本要求成员 RPC 的预期版本；冲突后重新观察，不改变 CR 目标。
+
+### 可选：启用集群发现与负载采集
+
+上一步同时打开 `-publish-endpoints`。只部署静态入口可省略该参数。先确认 CR 已发布可服务的 voter，再按[控制面部署指南](../controlplane/README.md)安装独立的控制面部署控制器、只读身份和 TLS 材料，设置 `spec.controlPlane.image`、`tlsSecretName`、`observeLoad: true`。需要在线管理时再启用 `management`。
+
+```bash
+kubectl -n threshold-system get thresholdcluster threshold -o jsonpath='{.status.membership.endpoints}'
+kubectl -n threshold-system get deployment,service threshold-control
+```
+
+9443 提供 Watch/Delta ADS；9444 是可选管理口。集群外客户端需要实际可达的发现地址和每个成员的业务地址。仅转发控制面端口不能让外部客户端访问 Pod DNS。
 
 ### 5. 扩缩容与热更新
 
@@ -159,7 +200,7 @@ kubectl -n threshold-system get thresholdcluster threshold -o jsonpath='{.status
 kubectl -n threshold-system patch thresholdcluster threshold --type=merge -p '{"spec":{"replicas":3}}'
 ```
 
-不要直接 scale StatefulSet、删 Pod 或用 HPA 代替成员流程。扩容顺序为登记 learner、增加 Pod、等待 Ready/追平、请求晋升；缩容先移除成员，再减 Pod，保留 PVC。3/5 有历史实测；7/9 尚无同级验收。
+不要直接 scale StatefulSet、删 Pod 或用 HPA 代替成员流程。扩容顺序为登记 learner、增加 Pod、等待 Ready/追平、请求晋升；缩容时如目标是 Leader 则先转移领导权，再移除成员，再减 Pod，保留 PVC。3/5 有历史实测；7/9 尚无同级验收。
 
 动态 App 示例：
 
@@ -187,4 +228,4 @@ kubectl -n threshold-system patch thresholdcluster threshold --type=merge \
 
 删除 CR 不是有序退役/数据清除工具；ownerReferences 可回收子资源，PVC 默认保留，预先创建的 Secret 不由此自动删除。不要对已有数据做未经设计的重新初始化。
 
-更多依据：[成员协调与版本机制](../operator/SCALING_REVIEW.md)、[历史集群验收](../operator/SCALING_ACCEPTANCE_20261009.md)、[Agent 插件开发](Agent语义插件平台-接口开发与配置指南.md)。本次文档更新未构建镜像、未连接 VM 或重跑 K8S 验收。
+更多依据：[成员协调与版本机制](../operator/SCALING_REVIEW.md)、[历史集群验收](../operator/SCALING_ACCEPTANCE_20261009.md)、[Agent 插件开发](Agent语义插件平台-接口开发与配置指南.md)。

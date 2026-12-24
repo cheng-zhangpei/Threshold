@@ -28,7 +28,7 @@ docker run --rm chengzhangpei/threshold-operator:20261009-control-v4 -h
 
 Help output is not service readiness or end-to-end validation. Public pulls generally do not require login, although rate limits or local access policies may require authentication. A Docker Hub UI label such as Inactive is not a runtime health check or proof of image removal.
 
-Both images target Linux/amd64 and run as UID/GID `10001:10001` without a shell. The Server image contains Server and adminctl, not the SOCKS5 client, Linux Hook, deployment credentials, or databases. Current image publication status is recorded in the [README](../README.en.md#docker-hub-and-release-status).
+Both images target Linux/amd64 and run as UID/GID `10001:10001` without a shell. The Server image contains Server and adminctl, not the SOCKS5 client, Linux Hook, deployment credentials, or databases. These historical digests predate Navigator.
 
 ## Build and run locally
 
@@ -39,6 +39,8 @@ mkdir -p bin
 go build -o bin/threshold-server ./cmd/server
 go build -o bin/adminctl ./cmd/adminctl
 go build -o bin/threshold-client ./cmd/client
+go build -o bin/threshold-navigator ./cmd/threshold-navigator
+(cd operator && go build -o ../bin/threshold-controlplane ./cmd/controlplane)
 go build -o bin/threshold-semantic-plugin ./cmd/semantic-plugin
 (cd operator && go build -o ../bin/threshold-operator ./cmd/operator)
 ```
@@ -74,6 +76,26 @@ curl --socks5-hostname 127.0.0.1:1080 http://YOUR_AUTHORIZED_BACKEND:PORT/
 Register the matching device UUID/OS/IP facts and authentication mode through the management API first. Successful authentication does not authorize arbitrary targets.
 
 **Mode3:** build `libthreshold/` on Linux and use LD_PRELOAD to connect an application. v3 is handshake/capability negotiation; Stream V1 is the byte-stream transport. A Chunk is not a business operation. The [existing E2E script](../scripts/e2e_mode3_stream_v1.sh) provides an executable reference with temporary fixtures. It requires CMake, a C compiler, OpenSSL development libraries, Python3, redis-server, and built `bin/server-linux` / `bin/adminctl-linux` executables. Its fixed ports must be free. It creates test processes and temporary materials; it is not a production launcher.
+
+### Linux transparent proxy: select an entry point
+
+This standalone proxy does not require LD_PRELOAD. Build on Linux and preview the rules without applying them:
+
+```bash
+go build -o bin/threshold-transparent ./cmd/threshold-transparent
+scope=client/intercept/iptables/scope.example.yaml
+./bin/threshold-transparent -scope "$scope" -rules preview
+```
+
+Copy the scope file and verify the application UID, target and proxy ports. Choose exactly one source: fixed gateway (`-gateway 127.0.0.1:8443 -server-name gateway.example.test`), discovery (`-discovery cp.example.test:9443 -server-name gateway.example.test`) or Navigator as below. Configure the [catalog](../navigator/example.yaml) with the device certificate fingerprint and intercepted target. The device CN is its UUID. Trust all three services in roots.pem.
+
+```bash
+./bin/threshold-transparent -scope "$scope" -navigator nav.example.test:9445 \
+  -discovery-protocol delta-ads -gateway-policy resource-p2c \
+  -ca roots.pem -cert device.crt -key device.key
+```
+
+Watch is the default; Delta ADS sends resource changes. Verify assignment and gateway reachability before [installing REDIRECT rules](../client/intercept/iptables/README.md). Test from the matching UID and remove the rules before stopping the proxy. The Navigator root page is a read-only monitor for authorized admin certificates.
 
 ## Deploy current source on Kubernetes
 
@@ -175,12 +197,23 @@ The administrator Token expires and is not automatically renewed. Renew it with 
 kubectl set image --local -f operator/config/install/deployment-runtime.yaml \
   operator="$OPERATOR_IMAGE" -o yaml | kubectl apply -f -
 kubectl -n threshold-system patch deployment threshold-operator --type=json \
-  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"-membership"}]'
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"-membership"},{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"-publish-endpoints"}]'
 kubectl -n threshold-system rollout status deployment/threshold-operator --timeout=180s
 kubectl -n threshold-system logs deployment/threshold-operator --tail=50
 ```
 
 This is not a second Operator. It now has resource writes, management credentials, and membership coordination enabled. Reapplying an older Deployment without `-membership` disables that mode. Current membership writes carry an expected version; conflicts cause fresh observation/replanning, not a CR target rewrite.
+
+### Optional: discovery and load sampling
+
+The preceding patch enables `-publish-endpoints`; omit it for static access. Verify published voters before installing the [control-plane controller](../controlplane/README.md), read-only service account and TLS materials. Set `spec.controlPlane.image`, `tlsSecretName` and `observeLoad: true`. Enable management only when needed.
+
+```bash
+kubectl -n threshold-system get thresholdcluster threshold -o jsonpath='{.status.membership.endpoints}'
+kubectl -n threshold-system get deployment,service threshold-control
+```
+
+9443 serves Watch/Delta ADS; 9444 is optional management. External clients need routes to discovery and individual advertised gateway addresses. Forwarding discovery alone does not make Pod DNS reachable.
 
 ### 5. Scale and update Apps
 
@@ -194,7 +227,7 @@ kubectl -n threshold-system get thresholdcluster threshold -o jsonpath='{.status
 kubectl -n threshold-system patch thresholdcluster threshold --type=merge -p '{"spec":{"replicas":3}}'
 ```
 
-Do not directly scale the StatefulSet, delete Pods, or use an HPA instead of the membership workflow. Scale-out registers a learner, creates its Pod, waits for readiness/catch-up, then requests promotion. Scale-in removes membership before reducing Pods and retains PVCs. Historical acceptance covers targets 3/5, not equivalent 7/9 testing.
+Do not directly scale the StatefulSet, delete Pods, or use an HPA instead of the membership workflow. Scale-out registers a learner, creates its Pod, waits for readiness/catch-up, then requests promotion. Scale-in transfers leadership if needed, then removes membership before reducing Pods and retains PVCs. Historical acceptance covers targets 3/5, not equivalent 7/9 testing.
 
 For a live App update, first edit the example for your backend:
 
@@ -222,4 +255,4 @@ Find NodePorts with `kubectl get svc`. A Docker-driver minikube node address may
 
 Deletion of a CR is not ordered group retirement or data destruction. Owned resources may be garbage-collected; PVCs are retained by default, and pre-provisioned Secrets are not automatically removed. Do not reinitialize existing data as a troubleshooting shortcut.
 
-See [membership/version review](../operator/SCALING_REVIEW.md), [historical acceptance](../operator/SCALING_ACCEPTANCE_20261009.md), and [plugin development](Agent语义插件平台-接口开发与配置指南.md) for details. This documentation round did not build images, connect to the VM, or repeat Kubernetes acceptance.
+See [membership/version review](../operator/SCALING_REVIEW.md), [historical acceptance](../operator/SCALING_ACCEPTANCE_20261009.md), and [plugin development](Agent语义插件平台-接口开发与配置指南.md) for details.
