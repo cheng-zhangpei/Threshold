@@ -5,18 +5,23 @@ import (
 	"Threshold/client/gateway"
 	"Threshold/client/intercept/iptables"
 	"Threshold/client/transparent"
+	"Threshold/navigator"
 	"Threshold/pkg/proto/pb"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"flag"
 	"fmt"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
+	"sync/atomic"
+	"time"
 )
 
 func main() {
@@ -25,7 +30,8 @@ func main() {
 	port := flag.Uint("port", 15001, "本地代理端口，仅监听 127.0.0.1")
 	target := flag.String("target", "127.0.0.1:18080", "仅允许此原始 IPv4:端口")
 	gatewayAddr := flag.String("gateway", "", "Threshold Listener 的 IPv4:端口")
-	discoveryAddr := flag.String("discovery", "", "订阅服务 host:port，与 -gateway 二选一")
+	discoveryAddr := flag.String("discovery", "", "订阅服务 host:port")
+	nav := flag.String("navigator", "", "统一引导地址 host:port，使用设备证书和 -ca")
 	protocol := flag.String("discovery-protocol", "watch", "发现协议：watch 或 delta-ads")
 	discoveryName := flag.String("discovery-name", "", "订阅服务证书名称，默认使用订阅地址主机名")
 	rate := flag.Int("dial-rate", 50, "本进程每秒发起的网关建连次数，均匀放行")
@@ -76,8 +82,14 @@ func main() {
 		}
 		return a
 	}
-	if (*gatewayAddr == "") == (*discoveryAddr == "") {
-		log.Fatal("必须指定 -gateway 或 -discovery 之一")
+	modes := 0
+	for _, s := range []string{*gatewayAddr, *discoveryAddr, *nav} {
+		if s != "" {
+			modes++
+		}
+	}
+	if modes != 1 {
+		log.Fatal("必须指定 -gateway、-discovery 或 -navigator 之一")
 	}
 	var endpoint netip.AddrPort
 	var manager gateway.Manager
@@ -114,6 +126,13 @@ func main() {
 		log.Fatal("设备证书 CN 必须为 1 到 64 字节")
 	}
 	p.Client.TLS = &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{pair}, ServerName: *name, MinVersion: tls.VersionTLS12}
+	var lease atomic.Pointer[binding]
+	if *nav != "" {
+		if *protocol != "watch" && *protocol != "delta-ads" {
+			log.Fatal("未知发现协议")
+		}
+		go followNavigator(context.Background(), &lease, p, *nav, *protocol, *rate, *queue, gateway.Policy(*policy))
+	}
 	if *discoveryAddr != "" {
 		if *name == "" {
 			log.Fatal("动态发现需要 -server-name 验证网关业务证书")
@@ -157,7 +176,17 @@ func main() {
 		case slots <- struct{}{}:
 			go func() {
 				defer func() { <-slots }()
-				if err := p.Handle(c); err != nil {
+				selected := p
+				if *nav != "" {
+					b := lease.Load()
+					if b == nil || !time.Now().Before(b.until) {
+						c.SetLinger(0)
+						c.Close()
+						return
+					}
+					selected = b.proxy
+				}
+				if err := selected.Handle(c); err != nil {
 					log.Printf("[transparent] session failed: %v", err)
 				}
 			}()
@@ -165,5 +194,78 @@ func main() {
 			c.SetLinger(0)
 			c.Close()
 		}
+	}
+}
+
+type binding struct {
+	proxy iptables.Proxy
+	until time.Time
+}
+
+// 续租同一分配时保留订阅与账本。切换集群才创建独立发现缓存和预占账本，
+// 避免不同 Raft 组中相同的成员编号互相污染。旧连接持有自己的 proxy 副本。
+func followNavigator(ctx context.Context, out *atomic.Pointer[binding], base iptables.Proxy, addr, protocol string, rate, queue int, policy gateway.Policy) {
+	tc := base.Client.TLS.Clone()
+	tc.ServerName = ""
+	var current navigator.Assignment
+	var active iptables.Proxy
+	var stop func()
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+	delay := time.Duration(0)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		start := time.Now()
+		a, err := navigator.Resolve(ctx, addr, base.Target.String(), tc)
+		delay = 4*time.Second + rand.N(2*time.Second)
+		if err != nil {
+			log.Printf("[navigator] %v", err)
+			// 显式拒绝立即撤回分配；临时故障只允许用完原租期，不延长有效期。
+			if b := out.Load(); b != nil && (errors.Is(err, navigator.ErrDenied) || !time.Now().Before(b.until)) {
+				out.Store(nil)
+				stop()
+				stop = nil
+			}
+			continue
+		}
+		if stop == nil || a != current {
+			cfg := tc.Clone()
+			cfg.ServerName = a.DiscoveryName
+			conn, e := grpc.NewClient("dns:///"+a.Discovery, grpc.WithTransportCredentials(credentials.NewTLS(cfg)))
+			if e != nil {
+				log.Printf("[navigator] %v", e)
+				continue
+			}
+			if stop != nil {
+				stop()
+			}
+			child, cancel := context.WithCancel(ctx)
+			stop = func() { cancel(); conn.Close() }
+			active = base
+			active.Client.TLS = tc.Clone()
+			active.Client.TLS.ServerName = a.GatewayName
+			admission, _ := gateway.NewAdmissionWithPolicy(rate, queue, policy) // 启动时已验证参数
+			active.Client.Admission = admission
+			d := gateway.NewDiscovery(admission)
+			active.Client.Gateways.Discovery = d
+			report := func(e error) { log.Printf("[discovery] %v", e) }
+			if protocol == "watch" {
+				go d.Run(child, pb.NewGatewayDiscoveryClient(conn), report)
+			} else {
+				go d.RunADS(child, conn, base.Client.UUID, report)
+			}
+			current = a
+			log.Printf("[navigator] assigned cluster=%s", a.ID)
+		}
+		ttl := time.Duration(a.LeaseSeconds) * time.Second
+		out.Store(&binding{active, start.Add(ttl)})
+		delay = ttl/2 - rand.N(ttl/10)
 	}
 }

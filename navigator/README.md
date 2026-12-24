@@ -1,30 +1,42 @@
-# Navigator｜首次接入分配控制面（规划）
+# Navigator｜分配控制面与监控集群
 
-这里只记录设计，暂不实现服务。现有部署中，一个控制面实例负责一个 ThresholdCluster，动态客户端仍需指定发现入口。
+客户端只需知道 Navigator 的地址和原始目标。Navigator 给它一个获准使用的控制面；客户端随后直连该控制面，通过 Watch 或 Delta ADS 获取网关列表，由 Gateway Manager 为每条新连接选节点。业务流量不经过 Navigator。
 
-## 为什么单独做 Navigator
+## 本地运行
 
-当有很多独立的网关集群时，管理员不应逐个告诉客户端去哪个控制面。第一版让 Navigator 只负责分配**一个控制面**。它不采集每台网关的实时负载，不修改成员关系，也不转发业务字节。
+从仓库根目录操作。复制 [example.yaml](example.yaml) 为本地配置，替换示例域名、端口及两个占位指纹。配置启动时读取，修改后重启。
 
-| 决策 | 负责人 | 何时发生 |
-|---|---|---|
-| 这个客户端允许加入哪个集群，去哪里订阅？ | Navigator | 首次认证、分配过期或需要重新分配 |
-| 这个集群有哪些可用网关、负载如何？ | 集群控制面 | 持续通过 Watch 或 Delta ADS 同步 |
-| 这条新连接选哪个网关？ | 客户端 Gateway Manager | 每次建连 |
+- clusters：每个条目对应一个独立控制面。discovery 必须从客户端可达；Navigator 使用不同网络时可额外配置 watchAddress。discoveryName 和 gatewayName 分别是控制面与业务网关的证书校验名称。
+- grants：设备叶证书指纹 + 原始目标 IPv4:端口精确匹配。region/zone 表示**实际后端**的位置，由管理员填写，不从 IP 猜测。省略位置时在同档候选中直接比较压力。只列出能为该目标提供等价路由与安全策略的集群。
+- admins：仅允许这些叶证书读取监控。用 `openssl x509 -in device.crt -noout -fingerprint -sha256` 获取指纹，等号右边去冒号、转小写。换证须同步更新目录。
+- 控制面启用 `-observe-load` 采集负载。各控制面须信任 Navigator 的 Watch 证书和获准设备；网关仍需独立认证授权。目录只管分配，不能阻止已知地址的直连。
 
-## 一条接入过程
+```bash
+go run ./cmd/threshold-navigator -config local.yaml -listen 127.0.0.1:9445 \
+  -cert navigator.crt -key navigator.key -client-ca clients-ca.crt \
+  -watch-ca discovery-ca.crt -watch-cert observer.crt -watch-key observer.key
+```
 
-1. 客户端持可信身份连接统一引导地址。Navigator 从已登记的集群目录中，先按身份、租户权限和网络可达范围筛选。
-2. 返回集群唯一身份、控制面发现地址、TLS 校验名称、分配版本及有效期。目录只给发现入口，不下发管理凭据。初版同一身份尽量稳定落在同一集群。
-3. 客户端直连分配的控制面，获取候选集，随后直接连接网关。控制面仍要独立校验访问资格，不能靠隐藏地址做授权。
-4. 换集群时隔离旧缓存与本地连接账本。两个集群都可能有成员 1，不能把它们当成同一节点。新连接等新名单就绪，存量连接不自动迁移。
+示例要求 Navigator 证书包含 localhost DNS SAN。浏览器信任服务端 CA 并导入管理员客户端证书和私钥后访问 https://localhost:9445/ 。也可以分别验证：
 
-## 待验证
+```bash
+curl --cacert roots.pem --cert admin.crt --key admin.key https://localhost:9445/api/monitor
+curl --cacert roots.pem --cert device.crt --key device.key 'https://localhost:9445/api/assign?target=127.0.0.1:18080'
+```
 
-- 同一个引导入口、两种身份，能否分别落在 A 和 B，且无法越权订阅？
-- Navigator 短时不可用时，有效分配是否仍可用？到期或没有授权集群时停止新分配，不能自动跨域。
-- 大规模重连时如何用租期、退避和抖动避免集中请求？目录由谁更新、如何撤销分配，留待设计。
+Linux 透明代理沿用原有 REDIRECT 规则；下方命令本身不修改规则。roots.pem 需要同时信任 Navigator、发现服务和网关。跨机器部署时改用可达的监听地址和匹配证书的域名。
 
-第一版不做跨集群混合候选。先沿用现有集群内的发现和负载均衡，再评估自适应迁移的收益。
+```bash
+go run ./cmd/threshold-transparent -target 127.0.0.1:18080 -navigator localhost:9445 \
+  -ca roots.pem -cert device.crt -key device.key -discovery-protocol delta-ads
+```
 
-相关：[原始想法](../doc/Threshold-自适应候选集.md) · [现有控制面](../doc/Threshold-控制面复盘.md) · [管理员入口](../dashboard/README.md)
+## 分配规则与故障边界
+
+Navigator 为每个集群维护一条 Watch。Dashboard 每 5 秒读内存快照，不向每台网关发探针。覆盖率是有效样本数 / 已发布入口数；负载超过 15 秒不再参加汇总。压力取连接占用总数 / 总容量与流量总和 / 带宽预算总和的较大值，后者仅计入有带宽预算的节点。
+
+1. 排除未授权、断流、拓扑超过一分钟未刷新、空名单或已观测连接容量耗尽的集群。
+2. 优先完整且压力低于 90% 的集群，然后是完整但高压的集群，最后才是负载缺失或不完整的集群。同档内依次比较后端同区、同地域、异地，再选压力较低者；同分按设备、目标与集群 ID 稳定打散。
+3. 分配有效期 60 秒，客户端约 24–30 秒续租。403 立即停止新分配；网络异常或 503 不延长原租期。切换时重建发现缓存与预占账本，新名单到达前不会回退直连，已有业务连接不迁移。
+
+当前目录静态维护，每个透明代理进程对应一个目标。监控只读，不写 CR 或 Raft。运行 `go test -race ./navigator ./client/gateway ./controlplane/discovery` 验证本地逻辑；实际跨集群路由和网络隔离仍需在部署环境验收。

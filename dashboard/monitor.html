@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Threshold · 网关监控</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fb;color:#172641;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+.wrap{width:min(1180px,92%);margin:auto}
+header{background:white;border-bottom:1px solid #dfe5ee}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.between{justify-content:space-between}
+header .row{min-height:68px}
+.logo{font-weight:700;font-size:21px;letter-spacing:-.8px}
+.pill{border-radius:6px;background:#edf3ff;color:#294fbe;font-size:12px;padding:3px 8px;white-space:nowrap}
+.ok{color:#096952;background:#e5f7f0}
+.warn{color:#914d06;background:#fff2d9}
+.bad{color:#b02a3b;background:#ffedef}
+main{padding:30px 0 50px}
+h1,h2,p{margin:0}
+h1{font-size:26px}
+h2{font-size:18px;overflow-wrap:anywhere}
+p,small,.muted{color:#586984;font-size:13px}
+button{border:1px solid #d6deea;border-radius:9px;padding:9px 14px;background:white;color:inherit;font:inherit;cursor:pointer}
+button:disabled{cursor:wait;opacity:.65}
+button:focus-visible,[tabindex]:focus-visible{outline:3px solid #87a6f2;outline-offset:2px}
+button:hover,button[aria-pressed=true]{border-color:#345de1;background:#f1f5ff}
+button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #345de1}
+#clusters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px;margin:20px 0}
+#clusters button{text-align:left;padding:16px 18px;border-radius:13px;overflow-wrap:anywhere;min-width:0}
+#clusters strong{font-size:17px}
+#clusters .row{gap:5px}
+#clusters small{display:block;margin:3px 0 14px}
+progress{display:block;appearance:none;width:100%;height:6px;border:0;border-radius:8px;overflow:hidden;margin-top:8px;background:#e4eaf3;color:#315bd6;accent-color:#315bd6}
+progress::-webkit-progress-bar{background:#e4eaf3}
+progress::-webkit-progress-value{background:currentColor}
+progress::-moz-progress-bar{background:currentColor}
+progress.over{color:#ce6445}
+progress.none{color:#c6cfdd}
+.notice{margin-top:14px;padding:12px 16px;border-radius:9px;overflow-wrap:anywhere}
+article{background:white;border:1px solid #dfe5ee;border-radius:14px;overflow:hidden}
+.pad{padding:20px 22px}
+.metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:0;padding:0 10px 22px}
+.metrics div{padding:0 13px}
+.metrics div+div{border-left:1px solid #e4eaf3}
+dt{font-size:13px;color:#586984}
+dd{margin:5px 0 0;font-size:clamp(18px,2vw,24px);line-height:1.25;font-weight:600;overflow-wrap:anywhere}
+.metrics div:first-child{color:#2957d9}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap}
+th,td{padding:14px;border-top:1px solid #e6ebf2}
+thead th{background:#f7f9fc;color:#526580;font-size:13px;font-weight:500}
+th:first-child{text-align:left;padding-left:22px}
+tr>:last-child{padding-right:22px}
+tbody th{white-space:normal;min-width:172px;max-width:360px;overflow-wrap:anywhere}
+tbody small{display:block;font:13px/1.6 Consolas,monospace}
+tbody tr:hover{background:#f7f9ff}
+#empty{text-align:center;padding:34px}
+footer{margin-top:16px}
+@media(max-width:900px){
+.metrics{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:20px}
+.metrics div:nth-child(4){border:0}
+}
+@media(max-width:620px){
+main{padding-top:18px}
+h1{font-size:22px}
+#clusters{gap:10px}
+#clusters button{padding:12px}
+#clusters small{margin-bottom:5px}
+.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+.metrics div:nth-child(odd){border:0}
+.metrics div:nth-child(even){border-left:1px solid #e4eaf3}
+table,tbody,tr,td,tbody th{display:block}
+thead{display:none}
+tbody tr{padding:14px 18px;border-top:1px solid #e6ebf2}
+tbody th:first-child,tbody td,tbody tr>:last-child{max-width:none;padding:4px 0;border:none}
+tbody td{display:flex;justify-content:space-between;gap:12px;white-space:normal}
+td:before{content:attr(data-key);color:#586984}
+.pad{padding:16px}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap row">
+<svg width="33" height="33" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#305ada"/><path d="M7 10H27M11 16H23M17 16V26" stroke="white" stroke-width="3.5"/></svg>
+<span class="logo">Threshold</span><span class="pill">只读监控</span>
+</div></header>
+<main class="wrap">
+<div class="row between">
+<div><h1>网关集群</h1><p>选择集群，查看各网关的负载与采样状态。</p></div>
+<div class="row"><small id="sync" role="status">正在读取数据…</small><button id="refresh">刷新</button></div>
+</div>
+<div id="failure" hidden class="notice bad" role="alert"></div>
+<div id="clusters" role="group" aria-label="选择集群"></div>
+<article id="detail" hidden>
+<div class="pad">
+<div class="row between"><h2 id="name"></h2><small id="updated"></small></div>
+<div id="problem" hidden class="notice warn"></div>
+</div>
+<dl id="metrics" class="metrics"></dl>
+<div class="scroll" tabindex="0" role="region" aria-label="网关明细">
+<table><thead><tr><th>网关 / 地址</th><th>状态</th><th>容量</th><th>已占用</th><th>活跃</th><th>传输速率</th><th>带宽</th><th>采样时间</th></tr></thead>
+<tbody id="nodes"></tbody></table>
+</div>
+<p id="empty" hidden>暂无网关样本</p>
+</article>
+<footer><p>每 5 秒刷新 · 时间为浏览器本地时间 · “—” 表示数据缺失 · 集群快照超过 15 秒标为过期。</p></footer>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2});
+const present = n => Number.isFinite(n) && n>=0;
+const number = n => present(n)?fmt.format(n):'—';
+const pct = n => present(n)?fmt.format(n*100)+'%':'—';
+const label = v => typeof v==='string' && v.trim()?v:'—';
+function rate(n){
+  if(!present(n))return '—';
+  const units=['B/s','KiB/s','MiB/s','GiB/s','TiB/s'];
+  let i=0;
+  while(n>=1024 && i<units.length-1){n/=1024;i++}
+  return fmt.format(n)+' '+units[i];
+}
+function time(value){
+  return Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—';
+}
+function el(tag,text,cls){
+  const node=document.createElement(tag);
+  if(text!==undefined)node.textContent=text;
+  if(cls)node.className=cls;
+  return node;
+}
+let clusters=[], selected=null, lastSuccess=null, failed=false;
+function state(c){
+  if(failed)return ['缓存','warn'];
+  if(c.error)return ['采集失败','bad'];
+  if(!Number.isFinite(Date.parse(c.updatedAt)))return ['更新时间未知','warn'];
+  if(Date.now()-Date.parse(c.updatedAt)>15000)return ['快照过期','warn'];
+  if(!c.nodes?.length)return ['暂无样本','warn'];
+  if(c.nodes.some(n=>n.fresh!==true)||!present(c.coverage)||c.coverage<1)return ['采样不全','warn'];
+  return ['采样正常','ok'];
+}
+function render(){
+  const focused=document.activeElement;
+  const restore=$('clusters').contains(focused)?focused.dataset.id:null;
+  $('clusters').replaceChildren(...clusters.map(c=>{
+    const button=el('button');
+    button.dataset.id=c.id;
+    button.setAttribute('aria-pressed',c.id===selected);
+    const [status,cls]=state(c);
+    const head=el('div',undefined,'row between');
+    head.append(el('strong',c.id),el('span',status,'pill '+cls));
+    const values=el('div',undefined,'row between');
+    values.append(el('span','压力 '+pct(c.pressure)),el('span','覆盖 '+pct(c.coverage),'muted'));
+    const bar=el('progress');
+    bar.value=present(c.pressure)?Math.min(c.pressure,1):0;
+    bar.className=!present(c.pressure)?'none':c.pressure>=1?'over':'';
+    bar.setAttribute('aria-hidden','true');
+    button.append(head,el('small',label(c.region)+' / '+label(c.zone)),values,bar);
+    button.onclick=()=>{selected=c.id;render()};
+    return button;
+  }));
+  if(restore)Array.from($('clusters').children).find(btn=>btn.dataset.id===restore)?.focus({preventScroll:true});
+  const c=clusters.find(item=>item.id===selected);
+  $('detail').hidden=!c;
+  if(!c)return;
+  const nodes=c.nodes||[];
+  $('name').textContent=c.id+' · '+nodes.length+' 个网关';
+  $('updated').textContent='集群更新 '+time(c.updatedAt);
+  const [status,cls]=state(c);
+  $('problem').hidden=cls==='ok';
+  $('problem').textContent=c.error?'集群采集失败：'+c.error:status+' · 请核对采样时间，以下数据可能不完整或已过期。';
+  const metrics=[
+    ['压力',pct(c.pressure)],['样本覆盖率',pct(c.coverage)],['TCP 总容量',number(c.capacity)],
+    ['已占用槽位',number(c.occupied)],['活跃槽位',number(c.active)],['传输速率',rate(c.bytesPerSecond)]
+  ];
+  $('metrics').replaceChildren(...metrics.map(([k,v])=>{
+    const item=el('div');
+    item.append(el('dt',k),el('dd',v));
+    return item;
+  }));
+  $('empty').hidden=!!nodes.length;
+  $('nodes').replaceChildren(...nodes.map(n=>{
+    const row=el('tr'), name=el('th',label(n.id));
+    name.scope='row';
+    name.append(el('small',label(n.address)));
+    row.append(name);
+    const fresh=n.fresh===true && !failed && !c.error && Date.now()-Date.parse(c.updatedAt)<=15000;
+    const badge=el('span',fresh?'新鲜':n.fresh===false?'过期':n.fresh===true?'快照':'未知','pill '+(fresh?'ok':'warn'));
+    const data=[badge,number(n.capacity),number(n.occupied),number(n.active),rate(n.bytesPerSecond),rate(n.bandwidth),time(n.sampledAt)];
+    data.forEach((value,i)=>{
+      const td=el('td');
+      td.dataset.key=['状态','TCP 容量','已占用','活跃','传输速率','带宽','采样时间'][i];
+      td.append(value);
+      row.append(td);
+    });
+    return row;
+  }));
+}
+async function refresh(){
+  if($('refresh').disabled)return;
+  $('refresh').disabled=true;
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),4500);
+  try{
+    const res=await fetch('/api/monitor',{cache:'no-store',redirect:'error',signal:controller.signal});
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    const {clusters:next}=await res.json();
+    if(!Array.isArray(next)||next.some(c=>!c||typeof c.id!=='string'||!c.id||
+      (c.nodes!=null&&(!Array.isArray(c.nodes)||c.nodes.some(n=>!n||typeof n!=='object'))))||
+      new Set(next.map(c=>c.id)).size!==next.length)throw new Error('格式错误');
+    clusters=next;
+    if(!clusters.some(c=>c.id===selected))selected=clusters[0]?.id??null;
+    lastSuccess=new Date().toISOString();
+    failed=false;
+    $('failure').hidden=true;
+    $('sync').textContent=clusters.length?'读取于 '+time(lastSuccess):'暂无已配置集群';
+  }catch(err){
+    failed=true;
+    const reason=controller.signal.aborted?'请求超时':/^HTTP \d{3}$/.test(err.message)?err.message:'请求失败或响应无效';
+    $('failure').textContent=reason+'。'+(clusters.length?'显示上次成功读取的快照。':'未获取到监控数据。')+'将自动重试。';
+    $('failure').hidden=false;
+    $('sync').textContent=lastSuccess?'上次读取 '+time(lastSuccess):'未连接';
+  }finally{
+    clearTimeout(timeout);
+    $('refresh').disabled=false;
+    render();
+  }
+}
+$('refresh').onclick=refresh;
+refresh();
+setInterval(refresh,5000);
+</script>
+</body>
+</html>

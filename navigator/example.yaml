@@ -1,0 +1,21 @@
+clusters:
+  - id: east
+    region: cn-east
+    zone: a
+    discovery: east.example.org:9443
+    discoveryName: east.example.org
+    gatewayName: gw-east.example.org
+  - id: west
+    region: cn-west
+    zone: b
+    discovery: west.example.org:9443
+    discoveryName: west.example.org
+    gatewayName: gw-west.example.org
+admins:
+  - "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+grants:
+  - fingerprint: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    target: "127.0.0.1:18080"
+    region: cn-east
+    zone: a
+    clusters: [east, west]
